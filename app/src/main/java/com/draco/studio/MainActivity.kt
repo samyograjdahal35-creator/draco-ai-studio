@@ -122,6 +122,7 @@ fun ChatScreen(prefs: SharedPreferences) {
     var attachLoading by remember { mutableStateOf(false) }
     var attachError by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    var showCf by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<Msg>() }
     val listState = rememberLazyListState()
 
@@ -234,7 +235,7 @@ fun ChatScreen(prefs: SharedPreferences) {
         Thread {
             val reply = try {
                 val eng = englishPrompt(key, text)
-                Msg(false, "Here is your picture.", false, null, makeImage(eng))
+                Msg(false, "Here is your picture.", false, null, drawPicture(prefs, eng))
             } catch (e: Throwable) {
                 Msg(false, e.message ?: "Could not make the picture. Is the internet on?", true)
             }
@@ -298,6 +299,8 @@ fun ChatScreen(prefs: SharedPreferences) {
                     modifier = Modifier.padding(top = 12.dp)
                 ) { Text("Save key", color = Color.White) }
             }
+        } else if (showCf) {
+            CloudflarePanel(prefs) { showCf = false }
         } else {
             if (messages.isEmpty()) {
                 Box(
@@ -374,6 +377,9 @@ fun ChatScreen(prefs: SharedPreferences) {
                 }
                 TextButton(onClick = { draw() }) {
                     Text("🎨", fontSize = 24.sp)
+                }
+                TextButton(onClick = { showCf = true }) {
+                    Text("☁", fontSize = 24.sp)
                 }
             }
             Row(
