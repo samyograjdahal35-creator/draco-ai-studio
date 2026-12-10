@@ -80,6 +80,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
     var status by remember { mutableStateOf("Choose a video that has your song in it.") }
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var songFile by remember { mutableStateOf<File?>(null) }
     val pictures = remember { mutableStateListOf<Bitmap>() }
     val handler = remember { Handler(Looper.getMainLooper()) }
 
@@ -87,14 +88,17 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         if (uri != null && !busy) {
             busy = true
             result = ""
+            songFile = null
             pictures.clear()
             status = "Taking the song out of the video..."
             val key = prefs.getString("key", "") ?: ""
             Thread {
                 var text = ""
                 var msg = ""
+                var song: File? = null
                 try {
                     val file = extractAudio(context, uri)
+                    song = file
                     val mb = file.length() / 1024 / 1024
                     handler.post {
                         status = "Song ready ($mb MB). Draco is listening... (wait 1-2 minutes)"
@@ -110,6 +114,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                 }
                 handler.post {
                     result = text
+                    songFile = song
                     status = msg
                     busy = false
                 }
@@ -160,7 +165,35 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                     val done = bmp
                     handler.post { pictures.add(done) }
                 }
-                msg = "All photos ready ✅ (saved in Pictures/Draco)"
+                msg = "All photos ready ✅ Now press Make video."
+            } catch (e: Throwable) {
+                msg = "Error: " + (e.message ?: e.toString())
+            }
+            handler.post {
+                status = msg
+                busy = false
+            }
+        }.start()
+    }
+
+    fun makeVideoNow() {
+        val song = songFile
+        if (busy || song == null || pictures.isEmpty()) return
+        val list = pictures.toList()
+        busy = true
+        Thread {
+            var msg = ""
+            try {
+                val f = makeLyricsVideo(context, list, song) { s ->
+                    handler.post { status = s }
+                }
+                val ok = saveVideo(context, f)
+                f.delete()
+                msg = if (ok) {
+                    "Video ready ✅ (saved in Movies/Draco)"
+                } else {
+                    "Video was made but could not be saved."
+                }
             } catch (e: Throwable) {
                 msg = "Error: " + (e.message ?: e.toString())
             }
@@ -195,12 +228,21 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
             }
         }
         if (result.isNotEmpty()) {
-            Button(
-                onClick = { makePhotos() },
-                enabled = !busy,
-                modifier = Modifier.padding(top = 8.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B4DFF))
-            ) { Text("Make photos", color = Color.White) }
+            Row(modifier = Modifier.padding(top = 8.dp)) {
+                Button(
+                    onClick = { makePhotos() },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B4DFF))
+                ) { Text("Make photos", color = Color.White) }
+                if (pictures.isNotEmpty() && songFile != null) {
+                    Button(
+                        onClick = { makeVideoNow() },
+                        enabled = !busy,
+                        modifier = Modifier.padding(start = 8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1FA85A))
+                    ) { Text("Make video", color = Color.White) }
+                }
+            }
         }
         for (p in pictures) {
             Image(
