@@ -53,15 +53,22 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val MODEL = "gemini-4-hydrogen"
+private const val MAX_BYTES = 10 * 1024 * 1024
 
 data class Msg(
     val fromUser: Boolean,
     val text: String,
     val isError: Boolean = false,
-    val photo: String? = null
+    val tag: String? = null
 )
 
-private fun loadPhoto(context: Context, uri: Uri): String? {
+data class Attach(
+    val mime: String,
+    val data: String,
+    val tag: String
+)
+
+private fun loadImage(context: Context, uri: Uri): Attach? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, bounds)
@@ -76,17 +83,44 @@ private fun loadPhoto(context: Context, uri: Uri): String? {
     } ?: return null
     val out = ByteArrayOutputStream()
     bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
-    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    return Attach("image/jpeg", b64, "📷 Photo")
 }
 
-private fun askGemini(key: String, history: List<Msg>): String {
+private fun loadMedia(context: Context, uri: Uri, kind: String): Attach {
+    val type = context.contentResolver.getType(uri)
+    val mime = if (type != null && type.startsWith(kind + "/")) {
+        type
+    } else if (kind == "video") {
+        "video/mp4"
+    } else {
+        "audio/mpeg"
+    }
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    val stream = context.contentResolver.openInputStream(uri)
+        ?: throw Exception("CANNOT_OPEN")
+    stream.use { input ->
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            if (out.size() > MAX_BYTES) throw Exception("TOO_BIG")
+        }
+    }
+    val tag = if (kind == "video") "🎬 Video" else "🎵 Song"
+    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    return Attach(mime, b64, tag)
+}
+
+private fun askGemini(key: String, history: List<Msg>, attach: Attach?): String {
     val contents = JSONArray()
     for ((index, m) in history.withIndex()) {
         val parts = JSONArray()
-        if (m.photo != null && index == history.lastIndex) {
+        if (attach != null && index == history.lastIndex) {
             val data = JSONObject()
-                .put("mimeType", "image/jpeg")
-                .put("data", m.photo)
+                .put("mimeType", attach.mime)
+                .put("data", attach.data)
             parts.put(JSONObject().put("inlineData", data))
         }
         parts.put(JSONObject().put("text", m.text))
@@ -101,7 +135,7 @@ private fun askGemini(key: String, history: List<Msg>): String {
     try {
         conn.requestMethod = "POST"
         conn.connectTimeout = 20000
-        conn.readTimeout = 90000
+        conn.readTimeout = 180000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("x-goog-api-key", key)
@@ -152,7 +186,7 @@ fun Bubble(m: Msg) {
         m.fromUser -> Color(0xFF3B1F6B)
         else -> Color(0xFF1E1E1E)
     }
-    val shown = (if (m.photo != null) "📷 " else "") + m.text
+    val shown = (if (m.tag != null) m.tag + " " else "") + m.text
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start
@@ -177,26 +211,45 @@ fun ChatScreen(prefs: SharedPreferences) {
     var keyInput by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var photo by remember { mutableStateOf<String?>(null) }
-    var photoLoading by remember { mutableStateOf(false) }
+    var attach by remember { mutableStateOf<Attach?>(null) }
+    var attachLoading by remember { mutableStateOf(false) }
+    var attachError by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<Msg>() }
     val listState = rememberLazyListState()
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            photoLoading = true
-            Thread {
-                val result = try {
-                    loadPhoto(context, uri)
-                } catch (e: Exception) {
-                    null
+    fun prepare(uri: Uri?, kind: String) {
+        if (uri == null) return
+        attachLoading = true
+        attachError = ""
+        Thread {
+            var result: Attach? = null
+            var err = ""
+            try {
+                result = if (kind == "image") loadImage(context, uri) else loadMedia(context, uri, kind)
+                if (result == null) err = "Could not open this file."
+            } catch (e: Throwable) {
+                err = if (e.message == "TOO_BIG") {
+                    "File is too big. Please use a file under 10 MB."
+                } else {
+                    "Could not open this file."
                 }
-                Handler(Looper.getMainLooper()).post {
-                    photo = result
-                    photoLoading = false
-                }
-            }.start()
-        }
+            }
+            Handler(Looper.getMainLooper()).post {
+                attach = result
+                attachError = err
+                attachLoading = false
+            }
+        }.start()
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        prepare(uri, "image")
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        prepare(uri, "video")
+    }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        prepare(uri, "audio")
     }
 
     LaunchedEffect(messages.size) {
@@ -205,19 +258,28 @@ fun ChatScreen(prefs: SharedPreferences) {
 
     fun send() {
         val text = input.trim()
-        val p = photo
-        if ((text.isEmpty() && p == null) || loading || photoLoading) return
-        val shown = if (text.isEmpty()) "Describe this photo." else text
-        messages.add(Msg(true, shown, false, p))
+        val a = attach
+        if ((text.isEmpty() && a == null) || loading || attachLoading) return
+        val shown = if (text.isEmpty() && a != null) {
+            when (a.mime.substringBefore("/")) {
+                "video" -> "Describe this video."
+                "audio" -> "Listen to this song and tell me about it."
+                else -> "Describe this photo."
+            }
+        } else {
+            text
+        }
+        messages.add(Msg(true, shown, false, a?.tag))
         input = ""
-        photo = null
+        attach = null
+        attachError = ""
         loading = true
         val history = messages.filter { !it.isError }.toList()
         val key = apiKey
         Thread {
             val reply = try {
-                Msg(false, askGemini(key, history))
-            } catch (e: Exception) {
+                Msg(false, askGemini(key, history, a))
+            } catch (e: Throwable) {
                 Msg(false, e.message ?: "Something went wrong. Is the internet on?", true)
             }
             Handler(Looper.getMainLooper()).post {
@@ -304,22 +366,31 @@ fun ChatScreen(prefs: SharedPreferences) {
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
-            if (photoLoading) {
+            if (attachLoading) {
                 Text(
-                    "Getting your photo ready...",
+                    "Getting your file ready...",
                     color = Color(0xFFB48CFF),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
-            if (photo != null) {
+            if (attachError.isNotEmpty()) {
+                Text(
+                    attachError,
+                    color = Color(0xFFFF4D2E),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            val ready = attach
+            if (ready != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("📷 Photo ready to send", color = Color(0xFFB48CFF), fontSize = 14.sp)
-                    TextButton(onClick = { photo = null }) {
+                    Text(ready.tag + " ready to send", color = Color(0xFFB48CFF), fontSize = 14.sp)
+                    TextButton(onClick = { attach = null }) {
                         Text("Remove", color = Color(0xFFFF4D2E))
                     }
                 }
@@ -328,9 +399,20 @@ fun ChatScreen(prefs: SharedPreferences) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { picker.launch("image/*") }) {
+                TextButton(onClick = { imagePicker.launch("image/*") }) {
                     Text("📎", fontSize = 24.sp)
                 }
+                TextButton(onClick = { videoPicker.launch("video/*") }) {
+                    Text("🎬", fontSize = 24.sp)
+                }
+                TextButton(onClick = { audioPicker.launch("audio/*") }) {
+                    Text("🎵", fontSize = 24.sp)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextField(
                     value = input,
                     onValueChange = { input = it },
@@ -340,7 +422,7 @@ fun ChatScreen(prefs: SharedPreferences) {
                 )
                 Button(
                     onClick = { send() },
-                    enabled = !loading && !photoLoading,
+                    enabled = !loading && !attachLoading,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D2E)),
                     modifier = Modifier.padding(start = 8.dp)
                 ) { Text("Send", color = Color.White) }
