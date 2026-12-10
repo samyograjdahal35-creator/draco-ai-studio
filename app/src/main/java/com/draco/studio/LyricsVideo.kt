@@ -12,6 +12,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -128,8 +129,8 @@ fun makeLyricsVideo(
     val picPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val barPaint = Paint()
     barPaint.color = Color.BLACK
-    val fadePaint = Paint()
-    fadePaint.color = Color.BLACK
+    val flashPaint = Paint()
+    flashPaint.color = Color.WHITE
     val textSize = w * 0.06f
     val label = "DRACO"
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -141,33 +142,88 @@ fun makeLyricsVideo(
     textPaint.setShadowLayer(textSize * 0.12f, 0f, 0f, Color.BLACK)
     val textX = (w - textPaint.measureText(label)) / 2f
     val bar = h * 0.12f
-    val fadeFrames = fps / 2
+
+    // एउटा फोटो पर्दामा राख्ने: t = दृश्यभित्र कति बित्यो (0 देखि 1), alpha = 0..255
+    fun drawPic(
+        canvas: Canvas,
+        index: Int,
+        t: Float,
+        alpha: Int,
+        extraScale: Float,
+        offsetX: Float
+    ) {
+        val pic = pics[index]
+        val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
+        val z = if (index % 2 == 0) t else 1f - t
+        val zoom = base * (1.0f + 0.15f * z) * extraScale
+        val dx = sin(t * 6.2832f) * 10f + offsetX
+        picPaint.alpha = alpha
+        canvas.save()
+        canvas.translate(w / 2f + dx, h / 2f)
+        canvas.scale(zoom, zoom)
+        canvas.drawBitmap(pic, -pic.width / 2f, -pic.height / 2f, picPaint)
+        canvas.restore()
+        picPaint.alpha = 255
+    }
+
+    val tfBase = (fps * 0.8f).toInt()
 
     try {
         for (i in 0 until total) {
-            val sceneIndex = min(i / perScene, pics.size - 1)
-            val sceneStart = sceneIndex * perScene
-            val sceneLen = if (sceneIndex == pics.size - 1) total - sceneStart else perScene
+            val s = min(i / perScene, pics.size - 1)
+            val sceneStart = s * perScene
+            val sceneLen = if (s == pics.size - 1) total - sceneStart else perScene
             val local = i - sceneStart
-            val pic = pics[sceneIndex]
-            val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
             val t = local.toFloat() / max(1, sceneLen)
-            val z = if (sceneIndex % 2 == 0) t else 1f - t
-            val zoom = base * (1.0f + 0.15f * z)
-            val dx = sin(t * 6.2832f) * 10f
+            val tf = max(1, min(tfBase, sceneLen / 2))
 
             val canvas: Canvas = surface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
-            canvas.save()
-            canvas.translate(w / 2f + dx, h / 2f)
-            canvas.scale(zoom, zoom)
-            canvas.drawBitmap(pic, -pic.width / 2f, -pic.height / 2f, picPaint)
-            canvas.restore()
-            if (local < fadeFrames) {
-                val a = 255 - (255 * local / fadeFrames)
-                fadePaint.alpha = a
-                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fadePaint)
+
+            if (s > 0 && local < tf) {
+                val raw = local.toFloat() / tf
+                val p = raw * raw * (3f - 2f * raw)
+                val prev = s - 1
+                when (s % 4) {
+                    0 -> {
+                        // Crossfade
+                        drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                        drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
+                    }
+                    1 -> {
+                        // Slide: नयाँ फोटो दायाँबाट आउँछ
+                        drawPic(canvas, prev, 1f, 255, 1f, -p * w * 0.3f)
+                        drawPic(canvas, s, t, 255, 1f, (1f - p) * w)
+                    }
+                    2 -> {
+                        // Zoom-through: पुरानो ठूलो हुँदै हराउँछ
+                        drawPic(canvas, s, t, 255, 1f, 0f)
+                        drawPic(canvas, prev, 1f, (255 * (1f - p)).toInt(), 1f + p * 0.5f, 0f)
+                    }
+                    else -> {
+                        // Flash: सेतो झिल्का
+                        if (p < 0.5f) {
+                            drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                        } else {
+                            drawPic(canvas, s, t, 255, 1f, 0f)
+                        }
+                        val f = 1f - abs(2f * p - 1f)
+                        flashPaint.alpha = (200 * f).toInt()
+                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
+                    }
+                }
+            } else {
+                drawPic(canvas, s, t, 255, 1f, 0f)
             }
+
+            // पहिलो दृश्यमा कालोबाट बिस्तारै खुल्छ
+            if (i < fps) {
+                flashPaint.color = Color.BLACK
+                flashPaint.alpha = 255 - (255 * i / fps)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
+                flashPaint.color = Color.WHITE
+            }
+
             canvas.drawRect(0f, 0f, w.toFloat(), bar, barPaint)
             canvas.drawRect(0f, h - bar, w.toFloat(), h.toFloat(), barPaint)
             canvas.drawText(label, textX, h * 0.94f, textPaint)
