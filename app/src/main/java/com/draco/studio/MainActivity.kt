@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +54,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 private const val MODEL = "gemini-4-hydrogen"
 private const val MAX_BYTES = 10 * 1024 * 1024
@@ -59,7 +63,8 @@ data class Msg(
     val fromUser: Boolean,
     val text: String,
     val isError: Boolean = false,
-    val tag: String? = null
+    val tag: String? = null,
+    val image: Bitmap? = null
 )
 
 data class Attach(
@@ -158,6 +163,40 @@ private fun askGemini(key: String, history: List<Msg>, attach: Attach?): String 
     }
 }
 
+private fun englishPrompt(key: String, text: String): String {
+    if (text.all { it.code < 128 }) return text
+    val ask = listOf(
+        Msg(
+            true,
+            "Translate this into one short English sentence for an image generator. " +
+                "Reply with only that sentence: " + text
+        )
+    )
+    return askGemini(key, ask, null).trim()
+}
+
+private fun makeImage(prompt: String): Bitmap {
+    val seed = (System.currentTimeMillis() % 100000).toInt()
+    val q = URLEncoder.encode(prompt, "UTF-8").replace("+", "%20")
+    val address = "https://image.pollinations.ai/prompt/" + q +
+        "?width=1024&height=1024&model=flux&nologo=true&seed=" + seed
+    val conn = URL(address).openConnection() as HttpURLConnection
+    try {
+        conn.connectTimeout = 20000
+        conn.readTimeout = 120000
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            throw Exception("Image error " + code + ": " + err.take(200))
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: throw Exception("Could not read the picture.")
+    } finally {
+        conn.disconnect()
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -187,20 +226,31 @@ fun Bubble(m: Msg) {
         else -> Color(0xFF1E1E1E)
     }
     val shown = (if (m.tag != null) m.tag + " " else "") + m.text
+    val img = m.image
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start
     ) {
-        Text(
-            text = shown,
-            color = Color.White,
-            fontSize = 16.sp,
+        Column(
             modifier = Modifier
                 .widthIn(max = 300.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(bg)
                 .padding(12.dp)
-        )
+        ) {
+            if (img != null) {
+                Image(
+                    bitmap = img.asImageBitmap(),
+                    contentDescription = "Picture",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
+            Text(text = shown, color = Color.White, fontSize = 16.sp)
+        }
     }
 }
 
@@ -211,6 +261,7 @@ fun ChatScreen(prefs: SharedPreferences) {
     var keyInput by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var busyText by remember { mutableStateOf("Draco is thinking...") }
     var attach by remember { mutableStateOf<Attach?>(null) }
     var attachLoading by remember { mutableStateOf(false) }
     var attachError by remember { mutableStateOf("") }
@@ -273,6 +324,7 @@ fun ChatScreen(prefs: SharedPreferences) {
         input = ""
         attach = null
         attachError = ""
+        busyText = "Draco is thinking..."
         loading = true
         val history = messages.filter { !it.isError }.toList()
         val key = apiKey
@@ -281,6 +333,33 @@ fun ChatScreen(prefs: SharedPreferences) {
                 Msg(false, askGemini(key, history, a))
             } catch (e: Throwable) {
                 Msg(false, e.message ?: "Something went wrong. Is the internet on?", true)
+            }
+            Handler(Looper.getMainLooper()).post {
+                messages.add(reply)
+                loading = false
+            }
+        }.start()
+    }
+
+    fun draw() {
+        val text = input.trim()
+        if (loading || attachLoading) return
+        if (text.isEmpty()) {
+            attachError = "First write what picture you want, then press 🎨."
+            return
+        }
+        attachError = ""
+        messages.add(Msg(true, text, false, "🎨"))
+        input = ""
+        busyText = "Draco is drawing... (wait a little)"
+        loading = true
+        val key = apiKey
+        Thread {
+            val reply = try {
+                val eng = englishPrompt(key, text)
+                Msg(false, "Here is your picture.", false, null, makeImage(eng))
+            } catch (e: Throwable) {
+                Msg(false, e.message ?: "Could not make the picture. Is the internet on?", true)
             }
             Handler(Looper.getMainLooper()).post {
                 messages.add(reply)
@@ -360,7 +439,7 @@ fun ChatScreen(prefs: SharedPreferences) {
             }
             if (loading) {
                 Text(
-                    "Draco is thinking...",
+                    busyText,
                     color = Color(0xFFB48CFF),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 4.dp)
@@ -407,6 +486,9 @@ fun ChatScreen(prefs: SharedPreferences) {
                 }
                 TextButton(onClick = { audioPicker.launch("audio/*") }) {
                     Text("🎵", fontSize = 24.sp)
+                }
+                TextButton(onClick = { draw() }) {
+                    Text("🎨", fontSize = 24.sp)
                 }
             }
             Row(
