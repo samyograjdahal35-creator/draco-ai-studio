@@ -15,7 +15,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-const val MODEL = "gemini-4-hydrogen"
+const val MODEL = "gemini-3.5-flash-lite"
 const val MAX_BYTES = 10 * 1024 * 1024
 
 data class Msg(
@@ -77,7 +77,26 @@ fun loadMedia(context: Context, uri: Uri, kind: String): Attach {
     return Attach(mime, b64, tag)
 }
 
+// Gemini लाई सोध्छ। 503 / 500 / 429 आए आफैं ३ पटकसम्म फेरि प्रयास गर्छ।
 fun askGemini(key: String, history: List<Msg>, attach: Attach?): String {
+    var lastError: Exception? = null
+    for (attempt in 1..3) {
+        try {
+            return askGeminiOnce(key, history, attach)
+        } catch (e: Exception) {
+            lastError = e
+            val msg = e.message ?: ""
+            val retryable = msg.startsWith("Error 503") ||
+                msg.startsWith("Error 500") ||
+                msg.startsWith("Error 429")
+            if (!retryable || attempt == 3) break
+            Thread.sleep(attempt * 3000L)
+        }
+    }
+    throw lastError ?: Exception("Unknown error")
+}
+
+fun askGeminiOnce(key: String, history: List<Msg>, attach: Attach?): String {
     val contents = JSONArray()
     for ((index, m) in history.withIndex()) {
         val parts = JSONArray()
@@ -102,7 +121,7 @@ fun askGemini(key: String, history: List<Msg>, attach: Attach?): String {
         conn.readTimeout = 180000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("x-goog-api-key", key)
+        conn.setRequestProperty("x-goog-api-key", key.trim())
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
