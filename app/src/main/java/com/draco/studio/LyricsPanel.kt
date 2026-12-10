@@ -1,12 +1,14 @@
 package com.draco.studio
 
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,15 +21,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+
+// Cloudflare token र Account ID save भएको नाम (SharedPreferences key)।
+// गलत भए CloudflareSettings.kt हेरेर यी दुई नाम मात्र बदल्ने।
+const val CF_TOKEN_KEY = "cf_token"
+const val CF_ACCOUNT_KEY = "cf_account"
 
 fun planFromSong(key: String, file: File): String {
     if (file.length() > 12 * 1024 * 1024) throw Exception("The song audio is too big for now.")
@@ -37,12 +46,34 @@ fun planFromSong(key: String, file: File): String {
         "2) Mood in three words.\n" +
         "3) The lyrics, one line per row, each row starting with the start time in seconds. " +
         "Write the lyrics in the original script.\n" +
-        "4) One boy and one girl for a story, each described in one line " +
-        "(hair, clothes, age).\n" +
-        "5) Eight scenes for an anime music video, each one short English sentence " +
-        "for an image generator, using the same boy and girl.\n" +
+        "4) One boy and one girl for a story. Write exactly two lines, " +
+        "one starting with 'Boy:' and one starting with 'Girl:', " +
+        "each with hair, clothes and age.\n" +
+        "5) Eight scenes for an anime music video. Write exactly eight lines, " +
+        "each starting with 'Scene 1:', 'Scene 2:' and so on up to 'Scene 8:'. " +
+        "Each scene is one short English sentence for an image generator, " +
+        "using the same boy and girl.\n" +
         "6) The best font style for this mood, in a few words."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
+}
+
+fun findLine(text: String, word: String): String {
+    val re = Regex("^\\W*" + word + "\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
+    for (line in text.lines()) {
+        val m = re.find(line.trim())
+        if (m != null) return m.groupValues[1].trim()
+    }
+    return ""
+}
+
+fun findScenes(text: String): List<String> {
+    val re = Regex("^\\W*scene\\s*\\d+\\s*[:.\\-]\\s*(.+)$", RegexOption.IGNORE_CASE)
+    val list = ArrayList<String>()
+    for (line in text.lines()) {
+        val m = re.find(line.trim())
+        if (m != null) list.add(m.groupValues[1].trim())
+    }
+    return list
 }
 
 @Composable
@@ -51,10 +82,14 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
     var status by remember { mutableStateOf("Choose a video that has your song in it.") }
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val pictures = remember { mutableStateListOf<Bitmap>() }
+    val handler = remember { Handler(Looper.getMainLooper()) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && !busy) {
             busy = true
             result = ""
+            pictures.clear()
             status = "Taking the song out of the video..."
             val key = prefs.getString("key", "") ?: ""
             Thread {
@@ -63,11 +98,11 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                 try {
                     val file = extractAudio(context, uri)
                     val mb = file.length() / 1024 / 1024
-                    Handler(Looper.getMainLooper()).post {
+                    handler.post {
                         status = "Song ready ($mb MB). Draco is listening... (wait 1-2 minutes)"
                     }
                     text = planFromSong(key, file)
-                    msg = "Done ✅"
+                    msg = "Done ✅ Now press Make photos."
                 } catch (e: Throwable) {
                     msg = if (e.message == "NO_AUDIO") {
                         "This video has no sound."
@@ -75,7 +110,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         "Error: " + (e.message ?: e.toString())
                     }
                 }
-                Handler(Looper.getMainLooper()).post {
+                handler.post {
                     result = text
                     status = msg
                     busy = false
@@ -83,6 +118,58 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
             }.start()
         }
     }
+
+    fun makePhotos() {
+        if (busy || result.isEmpty()) return
+        val token = prefs.getString(CF_TOKEN_KEY, "") ?: ""
+        val account = prefs.getString(CF_ACCOUNT_KEY, "") ?: ""
+        if (token.isBlank() || account.isBlank()) {
+            status = "Cloudflare token or ID not found. Fill the ☁ box first."
+            return
+        }
+        val scenes = findScenes(result)
+        if (scenes.isEmpty()) {
+            status = "No scenes found in the plan. Choose the video again."
+            return
+        }
+        val boy = findLine(result, "boy")
+        val girl = findLine(result, "girl")
+        busy = true
+        pictures.clear()
+        Thread {
+            var msg = ""
+            try {
+                for ((i, scene) in scenes.withIndex()) {
+                    handler.post { status = "Making photo ${i + 1} of ${scenes.size}..." }
+                    val prompt = "anime illustration, cinematic, detailed. " +
+                        "Characters: a boy (" + boy + ") and a girl (" + girl + "). " +
+                        "Scene: " + scene
+                    var bmp: Bitmap? = null
+                    var last: Exception? = null
+                    for (attempt in 1..2) {
+                        try {
+                            bmp = makeImageCloudflare(token, account, prompt)
+                            break
+                        } catch (e: Exception) {
+                            last = e
+                        }
+                    }
+                    if (bmp == null) throw last ?: Exception("Photo failed")
+                    savePicture(context, bmp)
+                    val done = bmp
+                    handler.post { pictures.add(done) }
+                }
+                msg = "All photos ready ✅ (saved in Pictures/Draco)"
+            } catch (e: Throwable) {
+                msg = "Error: " + (e.message ?: e.toString())
+            }
+            handler.post {
+                status = msg
+                busy = false
+            }
+        }.start()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -105,6 +192,23 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
             TextButton(onClick = { onClose() }) {
                 Text("Close", color = Color(0xFFB48CFF))
             }
+        }
+        if (result.isNotEmpty()) {
+            Button(
+                onClick = { makePhotos() },
+                enabled = !busy,
+                modifier = Modifier.padding(top = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B4DFF))
+            ) { Text("Make photos", color = Color.White) }
+        }
+        for (p in pictures) {
+            Image(
+                bitmap = p.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            )
         }
         if (result.isNotEmpty()) {
             Text(
