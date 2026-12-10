@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
 
-// Cloudflare token र Account ID save भएको नाम (SharedPreferences key)।
-// गलत भए CloudflareSettings.kt हेरेर यी दुई नाम मात्र बदल्ने।
 const val CF_TOKEN_KEY = "cf_token"
 const val CF_ACCOUNT_KEY = "cf_account"
 
@@ -141,7 +139,10 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
             try {
                 for ((i, scene) in scenes.withIndex()) {
                     handler.post { status = "Making photo ${i + 1} of ${scenes.size}..." }
-                    val prompt = "anime illustration, cinematic, detailed. " +
+                    val prompt = "high quality anime style illustration, 2D cel shading, " +
+                        "clean line art, vibrant colors, cinematic lighting, " +
+                        "detailed painted background, Japanese anime movie look, " +
+                        "not photorealistic, not a photo. " +
                         "Characters: a boy (" + boy + ") and a girl (" + girl + "). " +
                         "Scene: " + scene
                     var bmp: Bitmap? = null
