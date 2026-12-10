@@ -123,6 +123,7 @@ fun ChatScreen(prefs: SharedPreferences) {
     var attachError by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
     var showCf by remember { mutableStateOf(false) }
+    var showLv by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<Msg>() }
     val listState = rememberLazyListState()
 
@@ -329,6 +330,8 @@ fun ChatScreen(prefs: SharedPreferences) {
             }
         } else if (showCf) {
             CloudflarePanel(prefs) { showCf = false }
+        } else if (showLv) {
+            LyricsPanel(prefs) { showLv = false }
         } else {
             if (messages.isEmpty()) {
                 Box(
@@ -406,8 +409,16 @@ fun ChatScreen(prefs: SharedPreferences) {
                 TextButton(onClick = { draw() }) {
                     Text("🎨", fontSize = 24.sp)
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextButton(onClick = { makeVid() }) {
                     Text("🎞", fontSize = 24.sp)
+                }
+                TextButton(onClick = { showLv = true }) {
+                    Text("🎼", fontSize = 24.sp)
                 }
                 TextButton(onClick = { showCf = true }) {
                     Text("☁", fontSize = 24.sp)
