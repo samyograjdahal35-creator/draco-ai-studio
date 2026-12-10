@@ -535,5 +535,9 @@ fun ChatScreen(prefs: SharedPreferences) {
             ) {
                 TextButton(onClick = { imagePicker.launch("image/*") }) {
                     Text("📎", fontSize = 24.sp)
-                }
+                }                 ) { Text("Send", color = Color.White) }
+            }
+        }
+    }
+}
                 
