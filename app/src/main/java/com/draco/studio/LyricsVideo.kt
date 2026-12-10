@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -16,6 +17,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+
+data class LyricLine(val startSec: Float, val text: String)
 
 fun songDurationUs(file: File): Long {
     val ex = MediaExtractor()
@@ -50,6 +53,7 @@ fun makeLyricsVideo(
     context: Context,
     pics: List<Bitmap>,
     song: File,
+    lyrics: List<LyricLine>,
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
@@ -58,7 +62,8 @@ fun makeLyricsVideo(
     val fps = 24
     val durUs = songDurationUs(song)
     val total = max(fps, (durUs * fps / 1000000L).toInt())
-    val perScene = max(1, total / pics.size)
+    val cuts = max(1, pics.size * 2)
+    val perCut = max(1, total / cuts)
     val file = File(context.cacheDir, "draco_lyrics_video.mp4")
     if (file.exists()) file.delete()
 
@@ -131,51 +136,70 @@ fun makeLyricsVideo(
     barPaint.color = Color.BLACK
     val flashPaint = Paint()
     flashPaint.color = Color.WHITE
-    val textSize = w * 0.06f
-    val label = "DRACO"
-    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    textPaint.textSize = textSize
-    textPaint.color = Color.WHITE
-    textPaint.alpha = 150
-    textPaint.isFakeBoldText = true
-    textPaint.letterSpacing = 0.3f
-    textPaint.setShadowLayer(textSize * 0.12f, 0f, 0f, Color.BLACK)
-    val textX = (w - textPaint.measureText(label)) / 2f
     val bar = h * 0.12f
 
-    // एउटा फोटो पर्दामा राख्ने: t = दृश्यभित्र कति बित्यो (0 देखि 1), alpha = 0..255
+    // DRACO (फोटोभित्र, तल्लो कालो पट्टीको ठीक माथि)
+    val markSize = w * 0.06f
+    val label = "DRACO"
+    val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    markPaint.textSize = markSize
+    markPaint.color = Color.WHITE
+    markPaint.alpha = 170
+    markPaint.isFakeBoldText = true
+    markPaint.letterSpacing = 0.3f
+    markPaint.setShadowLayer(markSize * 0.15f, 0f, 0f, Color.BLACK)
+    val markX = (w - markPaint.measureText(label)) / 2f
+    val markY = h - bar - h * 0.018f
+
+    // Lyrics (तल-बायाँ, सेतो, छायाँसहित)
+    val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    lyricPaint.color = Color.WHITE
+    lyricPaint.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    val lyricX = w * 0.07f
+    val lyricY = h - bar - h * 0.085f
+    val maxLyricWidth = w * 0.86f
+
+    // एउटा कट: cut = 0,1,2.. फोटो = cut/2, जोर संख्या = पूरा दृश्य, बिजोर = close-up
     fun drawPic(
         canvas: Canvas,
-        index: Int,
+        cut: Int,
         t: Float,
         alpha: Int,
         extraScale: Float,
         offsetX: Float
     ) {
-        val pic = pics[index]
+        val pic = pics[min(cut / 2, pics.size - 1)]
+        val close = cut % 2 == 1
         val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
-        val z = if (index % 2 == 0) t else 1f - t
-        val zoom = base * (1.0f + 0.15f * z) * extraScale
+        val z = if (cut % 2 == 0) t else 1f - t
+        val level = if (close) 1.65f else 1f
+        val zoom = base * level * (1.0f + 0.12f * z) * extraScale
+        val sh = pic.height * zoom
+        var cy = if (close) (0.5f - 0.38f) * sh else 0f
+        val maxY = max(0f, (sh - h) / 2f)
+        if (cy > maxY) cy = maxY
+        if (cy < -maxY) cy = -maxY
         val dx = sin(t * 6.2832f) * 10f + offsetX
         picPaint.alpha = alpha
         canvas.save()
-        canvas.translate(w / 2f + dx, h / 2f)
+        canvas.translate(w / 2f + dx, h / 2f + cy)
         canvas.scale(zoom, zoom)
         canvas.drawBitmap(pic, -pic.width / 2f, -pic.height / 2f, picPaint)
         canvas.restore()
         picPaint.alpha = 255
     }
 
-    val tfBase = (fps * 0.8f).toInt()
+    val tfBase = (fps * 0.6f).toInt()
 
     try {
         for (i in 0 until total) {
-            val s = min(i / perScene, pics.size - 1)
-            val sceneStart = s * perScene
-            val sceneLen = if (s == pics.size - 1) total - sceneStart else perScene
-            val local = i - sceneStart
-            val t = local.toFloat() / max(1, sceneLen)
-            val tf = max(1, min(tfBase, sceneLen / 2))
+            val s = min(i / perCut, cuts - 1)
+            val cutStart = s * perCut
+            val cutLen = if (s == cuts - 1) total - cutStart else perCut
+            val local = i - cutStart
+            val t = local.toFloat() / max(1, cutLen)
+            val tf = max(1, min(tfBase, cutLen / 2))
+            val sec = i.toFloat() / fps
 
             val canvas: Canvas = surface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
@@ -186,22 +210,18 @@ fun makeLyricsVideo(
                 val prev = s - 1
                 when (s % 4) {
                     0 -> {
-                        // Crossfade
                         drawPic(canvas, prev, 1f, 255, 1f, 0f)
                         drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
                     }
                     1 -> {
-                        // Slide: नयाँ फोटो दायाँबाट आउँछ
                         drawPic(canvas, prev, 1f, 255, 1f, -p * w * 0.3f)
                         drawPic(canvas, s, t, 255, 1f, (1f - p) * w)
                     }
                     2 -> {
-                        // Zoom-through: पुरानो ठूलो हुँदै हराउँछ
                         drawPic(canvas, s, t, 255, 1f, 0f)
                         drawPic(canvas, prev, 1f, (255 * (1f - p)).toInt(), 1f + p * 0.5f, 0f)
                     }
                     else -> {
-                        // Flash: सेतो झिल्का
                         if (p < 0.5f) {
                             drawPic(canvas, prev, 1f, 255, 1f, 0f)
                         } else {
@@ -216,7 +236,6 @@ fun makeLyricsVideo(
                 drawPic(canvas, s, t, 255, 1f, 0f)
             }
 
-            // पहिलो दृश्यमा कालोबाट बिस्तारै खुल्छ
             if (i < fps) {
                 flashPaint.color = Color.BLACK
                 flashPaint.alpha = 255 - (255 * i / fps)
@@ -224,9 +243,31 @@ fun makeLyricsVideo(
                 flashPaint.color = Color.WHITE
             }
 
+            // Lyrics
+            for ((li, line) in lyrics.withIndex()) {
+                val start = line.startSec
+                val next = if (li + 1 < lyrics.size) lyrics[li + 1].startSec else start + 4f
+                val end = min(next, start + 5f)
+                if (sec >= start && sec < end) {
+                    val fadeIn = min(1f, (sec - start) / 0.25f)
+                    val fadeOut = min(1f, (end - sec) / 0.25f)
+                    val a = max(0f, min(fadeIn, fadeOut))
+                    var size = w * 0.058f
+                    lyricPaint.textSize = size
+                    while (lyricPaint.measureText(line.text) > maxLyricWidth && size > 20f) {
+                        size -= 2f
+                        lyricPaint.textSize = size
+                    }
+                    lyricPaint.alpha = (255 * a).toInt()
+                    lyricPaint.setShadowLayer(size * 0.15f, 0f, size * 0.05f, Color.BLACK)
+                    canvas.drawText(line.text, lyricX, lyricY, lyricPaint)
+                    break
+                }
+            }
+
             canvas.drawRect(0f, 0f, w.toFloat(), bar, barPaint)
             canvas.drawRect(0f, h - bar, w.toFloat(), h.toFloat(), barPaint)
-            canvas.drawText(label, textX, h * 0.94f, textPaint)
+            canvas.drawText(label, markX, markY, markPaint)
             surface.unlockCanvasAndPost(canvas)
             drain(false)
             if (i % fps == 0) {
