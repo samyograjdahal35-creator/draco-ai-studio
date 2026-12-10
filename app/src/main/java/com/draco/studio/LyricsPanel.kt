@@ -42,15 +42,17 @@ fun planFromSong(key: String, file: File): String {
     val prompt = "Listen to this song carefully. Reply in plain text with these parts:\n" +
         "1) Language of the song.\n" +
         "2) Mood in three words.\n" +
-        "3) The lyrics, one line per row, each row starting with the start time in seconds. " +
-        "Write the lyrics in the original script.\n" +
+        "3) The lyrics written in ROMAN letters (English alphabet, as people would type " +
+        "them in a chat), never in Devanagari or any other script. " +
+        "One line per row, each row starting with the start time in this format: " +
+        "0:05 Lyric words here. Use minutes:seconds. Keep each lyric line short.\n" +
         "4) One boy and one girl for a story. Write exactly two lines, " +
         "one starting with 'Boy:' and one starting with 'Girl:', " +
         "each with hair, clothes and age.\n" +
         "5) Eight scenes for an anime music video. Write exactly eight lines, " +
         "each starting with 'Scene 1:', 'Scene 2:' and so on up to 'Scene 8:'. " +
         "Each scene is one short English sentence for an image generator, " +
-        "using the same boy and girl.\n" +
+        "using the same boy and girl, with the characters in the centre of the picture.\n" +
         "6) The best font style for this mood, in a few words."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
 }
@@ -72,6 +74,23 @@ fun findScenes(text: String): List<String> {
         if (m != null) list.add(m.groupValues[1].trim())
     }
     return list
+}
+
+fun parseLyrics(text: String): List<LyricLine> {
+    val re = Regex("^\\W*(\\d{1,2}):(\\d{2})(?:[.,]\\d+)?\\W*\\s*(.*\\S)\\s*$")
+    val list = ArrayList<LyricLine>()
+    for (line in text.lines()) {
+        val m = re.find(line.trim())
+        if (m != null) {
+            val mins = m.groupValues[1].toInt()
+            val secs = m.groupValues[2].toInt()
+            val words = m.groupValues[3].trim()
+            if (words.any { it.isLetter() }) {
+                list.add(LyricLine(mins * 60f + secs, words))
+            }
+        }
+    }
+    return list.sortedBy { it.startSec }
 }
 
 @Composable
@@ -147,7 +166,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                     val prompt = "high quality anime style illustration, 2D cel shading, " +
                         "clean line art, vibrant colors, cinematic lighting, " +
                         "detailed painted background, Japanese anime movie look, " +
-                        "not photorealistic, not a photo. " +
+                        "not photorealistic, not a photo, characters in the centre. " +
                         "Characters: a boy (" + boy + ") and a girl (" + girl + "). " +
                         "Scene: " + scene
                     var bmp: Bitmap? = null
@@ -180,17 +199,18 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         val song = songFile
         if (busy || song == null || pictures.isEmpty()) return
         val list = pictures.toList()
+        val lyrics = parseLyrics(result)
         busy = true
         Thread {
             var msg = ""
             try {
-                val f = makeLyricsVideo(context, list, song) { s ->
+                val f = makeLyricsVideo(context, list, song, lyrics) { s ->
                     handler.post { status = s }
                 }
                 val ok = saveVideo(context, f)
                 f.delete()
                 msg = if (ok) {
-                    "Video ready ✅ (saved in Movies/Draco)"
+                    "Video ready ✅ (saved in Movies/Draco) · lyrics lines: " + lyrics.size
                 } else {
                     "Video was made but could not be saved."
                 }
