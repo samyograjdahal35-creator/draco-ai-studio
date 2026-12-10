@@ -25,11 +25,12 @@ import androidx.compose.ui.unit.sp
 fun drawPicture(prefs: SharedPreferences, prompt: String): Bitmap {
     val token = prefs.getString("cf_token", "") ?: ""
     val account = prefs.getString("cf_account", "") ?: ""
-    return if (token.isNotEmpty() && account.isNotEmpty()) {
+    val raw = if (token.isNotEmpty() && account.isNotEmpty()) {
         makeImageCloudflare(token, account, prompt)
     } else {
         makeImage(prompt)
     }
+    return addWatermark(raw)
 }
 
 @Composable
