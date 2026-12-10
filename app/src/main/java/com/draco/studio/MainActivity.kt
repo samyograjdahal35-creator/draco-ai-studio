@@ -1,13 +1,16 @@
 package com.draco.studio
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -197,6 +200,24 @@ private fun makeImage(prompt: String): Bitmap {
     }
 }
 
+private fun savePicture(context: Context, bmp: Bitmap): Boolean {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "draco_" + System.currentTimeMillis() + ".jpg")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        if (Build.VERSION.SDK_INT >= 29) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Draco")
+        }
+    }
+    val uri = context.contentResolver.insert(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        values
+    ) ?: return false
+    val ok = context.contentResolver.openOutputStream(uri)?.use {
+        bmp.compress(Bitmap.CompressFormat.JPEG, 95, it)
+    } ?: false
+    return ok
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -219,7 +240,7 @@ fun fieldColors() = TextFieldDefaults.colors(
 )
 
 @Composable
-fun Bubble(m: Msg) {
+fun Bubble(m: Msg, onSave: (Bitmap) -> Unit) {
     val bg = when {
         m.isError -> Color(0xFF4A1515)
         m.fromUser -> Color(0xFF3B1F6B)
@@ -250,6 +271,11 @@ fun Bubble(m: Msg) {
                 )
             }
             Text(text = shown, color = Color.White, fontSize = 16.sp)
+            if (img != null) {
+                TextButton(onClick = { onSave(img) }) {
+                    Text("💾 Save", color = Color(0xFFFF4D2E), fontSize = 16.sp)
+                }
+            }
         }
     }
 }
@@ -265,6 +291,7 @@ fun ChatScreen(prefs: SharedPreferences) {
     var attach by remember { mutableStateOf<Attach?>(null) }
     var attachLoading by remember { mutableStateOf(false) }
     var attachError by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<Msg>() }
     val listState = rememberLazyListState()
 
@@ -289,6 +316,24 @@ fun ChatScreen(prefs: SharedPreferences) {
                 attach = result
                 attachError = err
                 attachLoading = false
+            }
+        }.start()
+    }
+
+    fun save(bmp: Bitmap) {
+        notice = "Saving..."
+        Thread {
+            val ok = try {
+                savePicture(context, bmp)
+            } catch (e: Throwable) {
+                false
+            }
+            Handler(Looper.getMainLooper()).post {
+                notice = if (ok) {
+                    "Saved ✅ Open Gallery → Pictures → Draco"
+                } else {
+                    "Could not save the picture."
+                }
             }
         }.start()
     }
@@ -324,6 +369,7 @@ fun ChatScreen(prefs: SharedPreferences) {
         input = ""
         attach = null
         attachError = ""
+        notice = ""
         busyText = "Draco is thinking..."
         loading = true
         val history = messages.filter { !it.isError }.toList()
@@ -349,6 +395,7 @@ fun ChatScreen(prefs: SharedPreferences) {
             return
         }
         attachError = ""
+        notice = ""
         messages.add(Msg(true, text, false, "🎨"))
         input = ""
         busyText = "Draco is drawing... (wait a little)"
@@ -434,7 +481,7 @@ fun ChatScreen(prefs: SharedPreferences) {
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
-                    items(messages) { m -> Bubble(m) }
+                    items(messages) { m -> Bubble(m) { bmp -> save(bmp) } }
                 }
             }
             if (loading) {
@@ -461,6 +508,14 @@ fun ChatScreen(prefs: SharedPreferences) {
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
+            if (notice.isNotEmpty()) {
+                Text(
+                    notice,
+                    color = Color(0xFF7CFC9A),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
             val ready = attach
             if (ready != null) {
                 Row(
@@ -481,34 +536,4 @@ fun ChatScreen(prefs: SharedPreferences) {
                 TextButton(onClick = { imagePicker.launch("image/*") }) {
                     Text("📎", fontSize = 24.sp)
                 }
-                TextButton(onClick = { videoPicker.launch("video/*") }) {
-                    Text("🎬", fontSize = 24.sp)
-                }
-                TextButton(onClick = { audioPicker.launch("audio/*") }) {
-                    Text("🎵", fontSize = 24.sp)
-                }
-                TextButton(onClick = { draw() }) {
-                    Text("🎨", fontSize = 24.sp)
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("Message Draco") },
-                    colors = fieldColors(),
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { send() },
-                    enabled = !loading && !attachLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D2E)),
-                    modifier = Modifier.padding(start = 8.dp)
-                ) { Text("Send", color = Color.White) }
-            }
-        }
-    }
-}
+                
