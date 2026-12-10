@@ -2,11 +2,17 @@ package com.draco.studio
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,24 +43,56 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 private const val MODEL = "gemini-4-hydrogen"
 
-data class Msg(val fromUser: Boolean, val text: String, val isError: Boolean = false)
+data class Msg(
+    val fromUser: Boolean,
+    val text: String,
+    val isError: Boolean = false,
+    val photo: String? = null
+)
+
+private fun loadPhoto(context: Context, uri: Uri): String? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, bounds)
+    }
+    var sample = 1
+    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, opts)
+    } ?: return null
+    val out = ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}
 
 private fun askGemini(key: String, history: List<Msg>): String {
     val contents = JSONArray()
-    for (m in history) {
-        val part = JSONObject().put("text", m.text)
+    for ((index, m) in history.withIndex()) {
+        val parts = JSONArray()
+        if (m.photo != null && index == history.lastIndex) {
+            val data = JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("data", m.photo)
+            parts.put(JSONObject().put("inlineData", data))
+        }
+        parts.put(JSONObject().put("text", m.text))
         val item = JSONObject()
             .put("role", if (m.fromUser) "user" else "model")
-            .put("parts", JSONArray().put(part))
+            .put("parts", parts)
         contents.put(item)
     }
     val body = JSONObject().put("contents", contents).toString()
@@ -114,12 +152,13 @@ fun Bubble(m: Msg) {
         m.fromUser -> Color(0xFF3B1F6B)
         else -> Color(0xFF1E1E1E)
     }
+    val shown = (if (m.photo != null) "📷 " else "") + m.text
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = if (m.fromUser) Arrangement.End else Arrangement.Start
     ) {
         Text(
-            text = m.text,
+            text = shown,
             color = Color.White,
             fontSize = 16.sp,
             modifier = Modifier
@@ -133,12 +172,32 @@ fun Bubble(m: Msg) {
 
 @Composable
 fun ChatScreen(prefs: SharedPreferences) {
+    val context = LocalContext.current
     var apiKey by remember { mutableStateOf(prefs.getString("key", "") ?: "") }
     var keyInput by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var photo by remember { mutableStateOf<String?>(null) }
+    var photoLoading by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<Msg>() }
     val listState = rememberLazyListState()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            photoLoading = true
+            Thread {
+                val result = try {
+                    loadPhoto(context, uri)
+                } catch (e: Exception) {
+                    null
+                }
+                Handler(Looper.getMainLooper()).post {
+                    photo = result
+                    photoLoading = false
+                }
+            }.start()
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
@@ -146,9 +205,12 @@ fun ChatScreen(prefs: SharedPreferences) {
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || loading) return
-        messages.add(Msg(true, text))
+        val p = photo
+        if ((text.isEmpty() && p == null) || loading || photoLoading) return
+        val shown = if (text.isEmpty()) "Describe this photo." else text
+        messages.add(Msg(true, shown, false, p))
         input = ""
+        photo = null
         loading = true
         val history = messages.filter { !it.isError }.toList()
         val key = apiKey
@@ -242,10 +304,33 @@ fun ChatScreen(prefs: SharedPreferences) {
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
+            if (photoLoading) {
+                Text(
+                    "Getting your photo ready...",
+                    color = Color(0xFFB48CFF),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            if (photo != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("📷 Photo ready to send", color = Color(0xFFB48CFF), fontSize = 14.sp)
+                    TextButton(onClick = { photo = null }) {
+                        Text("Remove", color = Color(0xFFFF4D2E))
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TextButton(onClick = { picker.launch("image/*") }) {
+                    Text("📎", fontSize = 24.sp)
+                }
                 TextField(
                     value = input,
                     onValueChange = { input = it },
@@ -255,7 +340,7 @@ fun ChatScreen(prefs: SharedPreferences) {
                 )
                 Button(
                     onClick = { send() },
-                    enabled = !loading,
+                    enabled = !loading && !photoLoading,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4D2E)),
                     modifier = Modifier.padding(start = 8.dp)
                 ) { Text("Send", color = Color.White) }
