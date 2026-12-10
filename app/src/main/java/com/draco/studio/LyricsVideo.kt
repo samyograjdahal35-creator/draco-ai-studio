@@ -1,0 +1,205 @@
+package com.draco.studio
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+fun songDurationUs(file: File): Long {
+    val ex = MediaExtractor()
+    ex.setDataSource(file.absolutePath)
+    try {
+        for (i in 0 until ex.trackCount) {
+            val f = ex.getTrackFormat(i)
+            val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+            if (mime.startsWith("audio/")) {
+                if (f.containsKey(MediaFormat.KEY_DURATION)) {
+                    return f.getLong(MediaFormat.KEY_DURATION)
+                }
+                ex.selectTrack(i)
+                var last = 0L
+                val buf = ByteBuffer.allocate(1024 * 1024)
+                while (true) {
+                    val size = ex.readSampleData(buf, 0)
+                    if (size < 0) break
+                    last = ex.sampleTime
+                    ex.advance()
+                }
+                return last
+            }
+        }
+    } finally {
+        ex.release()
+    }
+    throw Exception("NO_AUDIO")
+}
+
+fun makeLyricsVideo(
+    context: Context,
+    pics: List<Bitmap>,
+    song: File,
+    progress: (String) -> Unit
+): File {
+    if (pics.isEmpty()) throw Exception("No photos to use.")
+    val w = 720
+    val h = 1280
+    val fps = 24
+    val durUs = songDurationUs(song)
+    val total = max(fps, (durUs * fps / 1000000L).toInt())
+    val perScene = max(1, total / pics.size)
+    val file = File(context.cacheDir, "draco_lyrics_video.mp4")
+    if (file.exists()) file.delete()
+
+    val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+    format.setInteger(
+        MediaFormat.KEY_COLOR_FORMAT,
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+    )
+    format.setInteger(MediaFormat.KEY_BIT_RATE, 4000000)
+    format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+
+    val audioEx = MediaExtractor()
+    audioEx.setDataSource(song.absolutePath)
+    var aIndex = -1
+    for (i in 0 until audioEx.trackCount) {
+        val mime = audioEx.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+        if (mime.startsWith("audio/")) {
+            aIndex = i
+            break
+        }
+    }
+    if (aIndex < 0) {
+        audioEx.release()
+        throw Exception("NO_AUDIO")
+    }
+    audioEx.selectTrack(aIndex)
+
+    val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    val surface = codec.createInputSurface()
+    codec.start()
+    val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    val audioTrack = muxer.addTrack(audioEx.getTrackFormat(aIndex))
+    var track = -1
+    var muxing = false
+    var outCount = 0L
+    val info = MediaCodec.BufferInfo()
+
+    fun drain(end: Boolean) {
+        if (end) codec.signalEndOfInputStream()
+        var waits = 0
+        while (true) {
+            val idx = codec.dequeueOutputBuffer(info, 10000)
+            if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                waits++
+                if (!end || waits > 500) break
+            } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                track = muxer.addTrack(codec.outputFormat)
+                muxer.start()
+                muxing = true
+            } else if (idx >= 0) {
+                val buf = codec.getOutputBuffer(idx)
+                if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) info.size = 0
+                if (buf != null && info.size > 0 && muxing) {
+                    buf.position(info.offset)
+                    buf.limit(info.offset + info.size)
+                    info.presentationTimeUs = outCount * 1000000L / fps
+                    outCount++
+                    muxer.writeSampleData(track, buf, info)
+                }
+                codec.releaseOutputBuffer(idx, false)
+                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+            }
+        }
+    }
+
+    val picPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val barPaint = Paint()
+    barPaint.color = Color.BLACK
+    val fadePaint = Paint()
+    fadePaint.color = Color.BLACK
+    val textSize = w * 0.06f
+    val label = "DRACO"
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    textPaint.textSize = textSize
+    textPaint.color = Color.WHITE
+    textPaint.alpha = 150
+    textPaint.isFakeBoldText = true
+    textPaint.letterSpacing = 0.3f
+    textPaint.setShadowLayer(textSize * 0.12f, 0f, 0f, Color.BLACK)
+    val textX = (w - textPaint.measureText(label)) / 2f
+    val bar = h * 0.12f
+    val fadeFrames = fps / 2
+
+    try {
+        for (i in 0 until total) {
+            val sceneIndex = min(i / perScene, pics.size - 1)
+            val sceneStart = sceneIndex * perScene
+            val sceneLen = if (sceneIndex == pics.size - 1) total - sceneStart else perScene
+            val local = i - sceneStart
+            val pic = pics[sceneIndex]
+            val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
+            val t = local.toFloat() / max(1, sceneLen)
+            val z = if (sceneIndex % 2 == 0) t else 1f - t
+            val zoom = base * (1.0f + 0.15f * z)
+            val dx = sin(t * 6.2832f) * 10f
+
+            val canvas: Canvas = surface.lockCanvas(null)
+            canvas.drawColor(Color.BLACK)
+            canvas.save()
+            canvas.translate(w / 2f + dx, h / 2f)
+            canvas.scale(zoom, zoom)
+            canvas.drawBitmap(pic, -pic.width / 2f, -pic.height / 2f, picPaint)
+            canvas.restore()
+            if (local < fadeFrames) {
+                val a = 255 - (255 * local / fadeFrames)
+                fadePaint.alpha = a
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fadePaint)
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), bar, barPaint)
+            canvas.drawRect(0f, h - bar, w.toFloat(), h.toFloat(), barPaint)
+            canvas.drawText(label, textX, h * 0.94f, textPaint)
+            surface.unlockCanvasAndPost(canvas)
+            drain(false)
+            if (i % fps == 0) {
+                progress("Making video... " + (i * 100 / total) + "%")
+            }
+        }
+        drain(true)
+        if (!muxing) throw Exception("Video encoder did not start.")
+        progress("Adding the song...")
+        val abuf = ByteBuffer.allocate(1024 * 1024)
+        val ainfo = MediaCodec.BufferInfo()
+        while (true) {
+            abuf.clear()
+            val size = audioEx.readSampleData(abuf, 0)
+            if (size < 0) break
+            ainfo.offset = 0
+            ainfo.size = size
+            ainfo.presentationTimeUs = audioEx.sampleTime
+            ainfo.flags = audioEx.sampleFlags
+            muxer.writeSampleData(audioTrack, abuf, ainfo)
+            audioEx.advance()
+        }
+    } finally {
+        try { codec.stop() } catch (e: Throwable) { }
+        codec.release()
+        surface.release()
+        try { if (muxing) muxer.stop() } catch (e: Throwable) { }
+        muxer.release()
+        audioEx.release()
+    }
+    return file
+}
