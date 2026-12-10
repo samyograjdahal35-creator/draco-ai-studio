@@ -246,6 +246,34 @@ fun ChatScreen(prefs: SharedPreferences) {
         }.start()
     }
 
+    fun makeVid() {
+        if (loading || attachLoading) return
+        val pic = messages.lastOrNull { it.image != null }?.image
+        if (pic == null) {
+            attachError = "First make a picture with 🎨, then press 🎞."
+            return
+        }
+        attachError = ""
+        notice = ""
+        busyText = "Draco is making the video... (wait a little)"
+        loading = true
+        Thread {
+            var ok = false
+            var err = ""
+            try {
+                ok = makeAndSaveVideo(context, pic)
+                if (!ok) err = "Could not save the video."
+            } catch (e: Throwable) {
+                err = "Video error: " + (e.message ?: e.toString())
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (ok) notice = "Video saved ✅ Open Gallery → Movies → Draco"
+                if (err.isNotEmpty()) attachError = err
+                loading = false
+            }
+        }.start()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -377,6 +405,9 @@ fun ChatScreen(prefs: SharedPreferences) {
                 }
                 TextButton(onClick = { draw() }) {
                     Text("🎨", fontSize = 24.sp)
+                }
+                TextButton(onClick = { makeVid() }) {
+                    Text("🎞", fontSize = 24.sp)
                 }
                 TextButton(onClick = { showCf = true }) {
                     Text("☁", fontSize = 24.sp)
