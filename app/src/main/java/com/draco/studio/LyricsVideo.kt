@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -18,6 +20,7 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class LyricLine(val startSec: Float, val text: String)
@@ -129,7 +132,10 @@ fun makeLyricsVideo(
     val fps = 24
     val durUs = songDurationUs(song)
     val total = max(fps, (durUs * fps / 1000000L).toInt())
-    val cuts = max(1, pics.size * 2)
+    val durSec = total.toFloat() / fps
+    // लगभग हरेक १.१ सेकेन्डमा एउटा कट। हरेक फोटोबाट २ देखि ४ कट।
+    val cpp = (durSec / 1.1f / pics.size).roundToInt().coerceIn(2, 4)
+    val cuts = max(1, pics.size * cpp)
     val perCut = max(1, total / cuts)
     val file = File(context.cacheDir, "draco_lyrics_video.mp4")
     if (file.exists()) file.delete()
@@ -221,6 +227,15 @@ fun makeLyricsVideo(
     val wipePath = Path()
     val bar = h * 0.12f
 
+    // तल हल्का कालो छाया, ताकि lyrics सजिलै पढिन्छ
+    val scrimTop = h - bar - h * 0.28f
+    val scrimPaint = Paint()
+    scrimPaint.shader = LinearGradient(
+        0f, scrimTop, 0f, h - bar,
+        Color.argb(0, 0, 0, 0), Color.argb(170, 0, 0, 0),
+        Shader.TileMode.CLAMP
+    )
+
     // मुटुको आकार (एकाइ नाप, केन्द्र 0,0)
     val heart = Path()
     heart.moveTo(0f, 0.9f)
@@ -257,7 +272,11 @@ fun makeLyricsVideo(
     val lyricY = h - bar - h * 0.085f
     val maxLyricWidth = w * 0.86f
 
-    // एउटा कट: cut = 0,1,2.. फोटो = cut/2, जोर संख्या = पूरा दृश्य, बिजोर = close-up
+    // क्रपका चार तरिका: पूरा, अनुहार क्लोज-अप, छेउको भाग, धेरै नजिकको क्लोज-अप
+    val levels = floatArrayOf(1.0f, 1.65f, 1.4f, 2.3f)
+    val fys = floatArrayOf(0.5f, 0.38f, 0.5f, 0.33f)
+
+    // एउटा कट: फोटो = cut / cpp, क्रपको तरिका = cut % cpp
     fun drawPic(
         canvas: Canvas,
         cut: Int,
@@ -266,21 +285,27 @@ fun makeLyricsVideo(
         extraScale: Float,
         offsetX: Float
     ) {
-        val pic = pics[min(cut / 2, pics.size - 1)]
-        val close = cut % 2 == 1
+        val picIndex = min(cut / cpp, pics.size - 1)
+        val variant = cut % cpp
+        val pic = pics[picIndex]
         val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
         val z = if (cut % 2 == 0) t else 1f - t
-        val level = if (close) 1.65f else 1f
-        val zoom = base * level * (1.0f + 0.12f * z) * extraScale
+        val zoom = base * levels[variant] * (1.0f + 0.12f * z) * extraScale
+        val sw = pic.width * zoom
         val sh = pic.height * zoom
-        var cy = if (close) (0.5f - 0.38f) * sh else 0f
+        val fx = if (variant == 2) (if (picIndex % 2 == 0) 0.3f else 0.7f) else 0.5f
+        var cx = (0.5f - fx) * sw
+        var cy = (0.5f - fys[variant]) * sh
+        val maxX = max(0f, (sw - w) / 2f)
         val maxY = max(0f, (sh - h) / 2f)
+        if (cx > maxX) cx = maxX
+        if (cx < -maxX) cx = -maxX
         if (cy > maxY) cy = maxY
         if (cy < -maxY) cy = -maxY
         val dx = sin(t * 6.2832f) * 10f + offsetX
         picPaint.alpha = alpha
         canvas.save()
-        canvas.translate(w / 2f + dx, h / 2f + cy)
+        canvas.translate(w / 2f + dx + cx, h / 2f + cy)
         canvas.scale(zoom, zoom)
         canvas.drawBitmap(pic, -pic.width / 2f, -pic.height / 2f, picPaint)
         canvas.restore()
@@ -515,6 +540,8 @@ fun makeLyricsVideo(
                 tintPaint.alpha = 255 - (255 * i / fps)
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
             }
+
+            canvas.drawRect(0f, scrimTop, w.toFloat(), h - bar, scrimPaint)
 
             // Lyrics
             for ((li, line) in lyrics.withIndex()) {
