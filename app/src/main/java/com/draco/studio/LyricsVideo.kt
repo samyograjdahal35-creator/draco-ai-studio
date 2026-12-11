@@ -18,9 +18,9 @@ import android.media.MediaMuxer
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class LyricLine(val startSec: Float, val text: String)
@@ -114,6 +114,31 @@ fun songDurationUs(file: File): Long {
     throw Exception("NO_AUDIO")
 }
 
+// कट कहाँ-कहाँ हुन्छन्: गीतको हरेक पङ्क्ति सुरु हुँदा, लामो भाग टुक्र्याएर
+fun buildCutStarts(durSec: Float, lyricStarts: List<Float>, picCount: Int): List<Float> {
+    val minLen = 0.6f
+    val kept = ArrayList<Float>()
+    kept.add(0f)
+    for (x in lyricStarts.sorted()) {
+        if (x > 0.3f && x < durSec - 0.5f && x - kept.last() >= minLen) kept.add(x)
+    }
+    var maxLen = 1.8f
+    var out = ArrayList<Float>()
+    while (true) {
+        out = ArrayList()
+        for (idx in kept.indices) {
+            val start = kept[idx]
+            val end = if (idx + 1 < kept.size) kept[idx + 1] else durSec
+            val len = end - start
+            val parts = max(1, ceil(len / maxLen).toInt())
+            for (k in 0 until parts) out.add(start + len * k / parts)
+        }
+        if (out.size >= picCount * 2 || maxLen <= 0.8f) break
+        maxLen -= 0.2f
+    }
+    return out
+}
+
 fun makeLyricsVideo(
     context: Context,
     pics: List<Bitmap>,
@@ -121,6 +146,8 @@ fun makeLyricsVideo(
     lyrics: List<LyricLine>,
     styles: List<String> = emptyList(),
     look: String = "elegant",
+    effectNames: List<String> = emptyList(),
+    grade: String = "none",
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
@@ -130,13 +157,30 @@ fun makeLyricsVideo(
     val w = 720
     val h = 1280
     val fps = 24
+    val effects = Effects(w, h, effectNames, grade)
     val durUs = songDurationUs(song)
     val total = max(fps, (durUs * fps / 1000000L).toInt())
     val durSec = total.toFloat() / fps
-    // लगभग हरेक १.१ सेकेन्डमा एउटा कट। हरेक फोटोबाट २ देखि ४ कट।
-    val cpp = (durSec / 1.1f / pics.size).roundToInt().coerceIn(2, 4)
-    val cuts = max(1, pics.size * cpp)
-    val perCut = max(1, total / cuts)
+    val lyricStarts = lyrics.map { it.startSec }
+    val starts = buildCutStarts(durSec, lyricStarts, pics.size)
+    val cuts = starts.size
+    val cutStartFrame = IntArray(cuts) { (starts[it] * fps).toInt() }
+    // हरेक कटमा कुन फोटो र फोटोको कुन क्रप
+    val picOf = IntArray(cuts)
+    val variantOf = IntArray(cuts)
+    var lastPic = -1
+    var vcount = 0
+    for (c in 0 until cuts) {
+        val p = min(pics.size - 1, c * pics.size / cuts)
+        if (p == lastPic) {
+            vcount++
+        } else {
+            vcount = 0
+            lastPic = p
+        }
+        picOf[c] = p
+        variantOf[c] = vcount % 4
+    }
     val file = File(context.cacheDir, "draco_lyrics_video.mp4")
     if (file.exists()) file.delete()
 
@@ -258,6 +302,14 @@ fun makeLyricsVideo(
     val markX = (w - markPaint.measureText(label)) / 2f
     val markY = h - bar - h * 0.018f
 
+    // अन्तिम DRACO कार्ड
+    val outroPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    outroPaint.textSize = w * 0.13f
+    outroPaint.color = Color.rgb(255, 80, 80)
+    outroPaint.isFakeBoldText = true
+    outroPaint.letterSpacing = 0.35f
+    outroPaint.setShadowLayer(w * 0.05f, 0f, 0f, Color.rgb(255, 30, 30))
+
     // Lyrics: गीतको look अनुसार
     val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     lyricPaint.color = lk.color
@@ -276,7 +328,7 @@ fun makeLyricsVideo(
     val levels = floatArrayOf(1.0f, 1.65f, 1.4f, 2.3f)
     val fys = floatArrayOf(0.5f, 0.38f, 0.5f, 0.33f)
 
-    // एउटा कट: फोटो = cut / cpp, क्रपको तरिका = cut % cpp
+    // एउटा कट: फोटो = picOf[cut], क्रपको तरिका = variantOf[cut]
     fun drawPic(
         canvas: Canvas,
         cut: Int,
@@ -285,8 +337,8 @@ fun makeLyricsVideo(
         extraScale: Float,
         offsetX: Float
     ) {
-        val picIndex = min(cut / cpp, pics.size - 1)
-        val variant = cut % cpp
+        val picIndex = picOf[cut]
+        val variant = variantOf[cut]
         val pic = pics[picIndex]
         val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
         val z = if (cut % 2 == 0) t else 1f - t
@@ -512,20 +564,46 @@ fun makeLyricsVideo(
         }
     }
 
+    // झटकाको असर: समय बित्दै जाँदा ० तिर घट्छ
+    fun kickOf(seconds: Float): Float {
+        if (seconds < 0f || seconds >= 0.22f) return 0f
+        val x = 1f - seconds / 0.22f
+        return x * x
+    }
+
     try {
+        var s = 0
         for (i in 0 until total) {
-            val s = min(i / perCut, cuts - 1)
-            val cutStart = s * perCut
-            val cutLen = if (s == cuts - 1) total - cutStart else perCut
+            while (s + 1 < cuts && cutStartFrame[s + 1] <= i) s++
+            val cutStart = cutStartFrame[s]
+            val cutEnd = if (s + 1 < cuts) cutStartFrame[s + 1] else total
+            val cutLen = max(1, cutEnd - cutStart)
             val local = i - cutStart
-            val t = local.toFloat() / max(1, cutLen)
+            val t = local.toFloat() / cutLen
             val sec = i.toFloat() / fps
 
             val canvas: Canvas = surface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
 
-            val name = if (s > 0) names[(s - 1) % names.size] else "fade"
-            val tf = max(1, min(styleLength(name), cutLen / 2))
+            // झटका: पङ्क्ति सुरु हुँदा र कट बदल्दा सानो zoom र कम्पन
+            var sinceLyric = 99f
+            for (ls in lyricStarts) {
+                val d = sec - ls
+                if (d >= 0f && d < sinceLyric) sinceLyric = d
+            }
+            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps))
+            val punch = 1f + 0.05f * kick
+            val shakeX = sin(i * 2.1f) * 5f * kick
+            val shakeY = sin(i * 1.7f + 1f) * 5f * kick
+
+            canvas.save()
+            canvas.translate(shakeX, shakeY)
+            canvas.scale(punch, punch, w / 2f, h / 2f)
+
+            // हरेक तेस्रो कट सिधा कट (हार्ड कट), बाँकीमा transition
+            val hard = s % 3 == 0
+            val name = if (s > 0 && !hard) names[(s - 1) % names.size] else "cut"
+            val tf = if (name == "cut") 0 else max(1, min(styleLength(name), cutLen / 2))
 
             if (s > 0 && local < tf) {
                 val raw = local.toFloat() / tf
@@ -534,12 +612,15 @@ fun makeLyricsVideo(
             } else {
                 drawPic(canvas, s, t, 255, 1f, 0f)
             }
+            canvas.restore()
 
             if (i < fps) {
                 tintPaint.color = Color.BLACK
                 tintPaint.alpha = 255 - (255 * i / fps)
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
             }
+
+            effects.draw(canvas, i)
 
             canvas.drawRect(0f, scrimTop, w.toFloat(), h - bar, scrimPaint)
 
@@ -590,6 +671,19 @@ fun makeLyricsVideo(
             canvas.drawRect(0f, 0f, w.toFloat(), bar, barPaint)
             canvas.drawRect(0f, h - bar, w.toFloat(), h.toFloat(), barPaint)
             canvas.drawText(label, markX, markY, markPaint)
+
+            // अन्तिम १ सेकेन्ड: कालो हुँदै DRACO कार्ड
+            if (i >= total - fps) {
+                val q = (i - (total - fps)).toFloat() / fps
+                tintPaint.color = Color.BLACK
+                tintPaint.alpha = min(255, (q * 3f * 255).toInt())
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
+                outroPaint.alpha = (255 * min(1f, q * 2f)).toInt()
+                val jitter = if (i % 5 == 0) 6f else 0f
+                val ow = outroPaint.measureText(label)
+                canvas.drawText(label, (w - ow) / 2f + jitter, h / 2f, outroPaint)
+            }
+
             surface.unlockCanvasAndPost(canvas)
             drain(false)
             if (i % fps == 0) {
