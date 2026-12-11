@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -19,6 +21,10 @@ import kotlin.math.min
 import kotlin.math.sin
 
 data class LyricLine(val startSec: Float, val text: String)
+
+val ALL_STYLES = listOf(
+    "fade", "heart", "slide", "train", "zoom", "whip", "glitch", "glow", "flash"
+)
 
 fun songDurationUs(file: File): Long {
     val ex = MediaExtractor()
@@ -54,9 +60,12 @@ fun makeLyricsVideo(
     pics: List<Bitmap>,
     song: File,
     lyrics: List<LyricLine>,
+    styles: List<String> = emptyList(),
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
+    val chosen = styles.filter { it in ALL_STYLES }
+    val names = if (chosen.isEmpty()) ALL_STYLES else chosen
     val w = 720
     val h = 1280
     val fps = 24
@@ -136,7 +145,22 @@ fun makeLyricsVideo(
     barPaint.color = Color.BLACK
     val flashPaint = Paint()
     flashPaint.color = Color.WHITE
+    val tintPaint = Paint()
+    val trainPaint = Paint()
+    val heartStroke = Paint(Paint.ANTI_ALIAS_FLAG)
+    heartStroke.style = Paint.Style.STROKE
+    heartStroke.strokeWidth = 10f
+    heartStroke.color = Color.rgb(255, 92, 138)
     val bar = h * 0.12f
+
+    // मुटुको आकार (एकाइ नाप, केन्द्र 0,0)
+    val heart = Path()
+    heart.moveTo(0f, 0.9f)
+    heart.cubicTo(-1.2f, 0.1f, -0.9f, -0.9f, 0f, -0.35f)
+    heart.cubicTo(0.9f, -0.9f, 1.2f, 0.1f, 0f, 0.9f)
+    heart.close()
+    val heartDraw = Path()
+    val heartMatrix = Matrix()
 
     // DRACO (फोटोभित्र, तल्लो कालो पट्टीको ठीक माथि)
     val markSize = w * 0.06f
@@ -189,7 +213,134 @@ fun makeLyricsVideo(
         picPaint.alpha = 255
     }
 
-    val tfBase = (fps * 0.6f).toInt()
+    // रेलको डिब्बा (दायाँबाट बायाँ गुज्रिन्छ)
+    fun drawTrain(canvas: Canvas, p: Float) {
+        val len = w * 2.6f
+        val left = w - p * (w + len)
+        trainPaint.color = Color.rgb(90, 20, 22)
+        canvas.drawRect(left, 0f, left + len, h.toFloat(), trainPaint)
+        trainPaint.color = Color.rgb(230, 215, 180)
+        canvas.drawRect(left, h * 0.22f, left + len, h * 0.25f, trainPaint)
+        canvas.drawRect(left, h * 0.72f, left + len, h * 0.75f, trainPaint)
+        trainPaint.color = Color.rgb(255, 210, 120)
+        var x = left + w * 0.05f
+        while (x < left + len) {
+            canvas.drawRect(x, h * 0.32f, x + w * 0.2f, h * 0.6f, trainPaint)
+            x += w * 0.3f
+        }
+        trainPaint.color = Color.rgb(25, 8, 8)
+        var k = 1
+        while (k < 3) {
+            val gx = left + k * w * 0.87f
+            canvas.drawRect(gx, 0f, gx + 16f, h.toFloat(), trainPaint)
+            k++
+        }
+    }
+
+    fun styleLength(name: String): Int {
+        return if (name == "heart" || name == "train" || name == "glitch") {
+            fps
+        } else {
+            (fps * 0.6f).toInt()
+        }
+    }
+
+    // दृश्य बदल्ने: s = नयाँ कट, p = 0..1, t = नयाँ कटको समय
+    fun drawTransition(canvas: Canvas, name: String, s: Int, t: Float, p: Float, frame: Int) {
+        val prev = s - 1
+        when (name) {
+            "fade" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
+            }
+            "slide" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, -p * w * 0.3f)
+                drawPic(canvas, s, t, 255, 1f, (1f - p) * w)
+            }
+            "zoom" -> {
+                drawPic(canvas, s, t, 255, 1f, 0f)
+                drawPic(canvas, prev, 1f, (255 * (1f - p)).toInt(), 1f + p * 0.5f, 0f)
+            }
+            "flash" -> {
+                if (p < 0.5f) {
+                    drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                } else {
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                }
+                val f = 1f - abs(2f * p - 1f)
+                flashPaint.alpha = (200 * f).toInt()
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
+            }
+            "glow" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
+                tintPaint.color = Color.rgb(255, 170, 90)
+                tintPaint.alpha = (190 * sin(p * 3.1416f)).toInt()
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
+            }
+            "heart" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                val size = 2600f * p
+                if (size > 1f) {
+                    heartMatrix.reset()
+                    heartMatrix.setScale(size, size)
+                    heartMatrix.postTranslate(w / 2f, h / 2f - 0.15f * size)
+                    heart.transform(heartMatrix, heartDraw)
+                    canvas.save()
+                    canvas.clipPath(heartDraw)
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                    canvas.restore()
+                    heartStroke.alpha = (255 * (1f - p)).toInt()
+                    canvas.drawPath(heartDraw, heartStroke)
+                }
+            }
+            "train" -> {
+                if (p < 0.5f) {
+                    drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                } else {
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                }
+                drawTrain(canvas, p)
+            }
+            "whip" -> {
+                if (p < 0.5f) {
+                    val off = -(p * 2f) * w * 0.9f
+                    drawPic(canvas, prev, 1f, 255, 1f, off)
+                    for (k in 1..5) {
+                        drawPic(canvas, prev, 1f, 60, 1f, off + k * w * 0.05f)
+                    }
+                } else {
+                    val off = (1f - (p - 0.5f) * 2f) * w * 0.9f
+                    drawPic(canvas, s, t, 255, 1f, off)
+                    for (k in 1..5) {
+                        drawPic(canvas, s, t, 60, 1f, off - k * w * 0.05f)
+                    }
+                }
+            }
+            else -> {
+                // glitch
+                val amp = 70f * sin(p * 3.1416f)
+                val strips = 8
+                val useNew = p >= 0.5f
+                for (k in 0 until strips) {
+                    val y0 = (h * k / strips).toFloat()
+                    val y1 = (h * (k + 1) / strips).toFloat()
+                    val r = (((frame * 37 + k * 91) % 21) - 10) / 10f
+                    canvas.save()
+                    canvas.clipRect(0f, y0, w.toFloat(), y1)
+                    if (useNew) {
+                        drawPic(canvas, s, t, 255, 1f, r * amp)
+                    } else {
+                        drawPic(canvas, prev, 1f, 255, 1f, r * amp)
+                    }
+                    canvas.restore()
+                }
+                tintPaint.color = Color.MAGENTA
+                tintPaint.alpha = (70 * sin(p * 3.1416f)).toInt()
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
+            }
+        }
+    }
 
     try {
         for (i in 0 until total) {
@@ -198,49 +349,26 @@ fun makeLyricsVideo(
             val cutLen = if (s == cuts - 1) total - cutStart else perCut
             val local = i - cutStart
             val t = local.toFloat() / max(1, cutLen)
-            val tf = max(1, min(tfBase, cutLen / 2))
             val sec = i.toFloat() / fps
 
             val canvas: Canvas = surface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
 
+            val name = if (s > 0) names[(s - 1) % names.size] else "fade"
+            val tf = max(1, min(styleLength(name), cutLen / 2))
+
             if (s > 0 && local < tf) {
                 val raw = local.toFloat() / tf
-                val p = raw * raw * (3f - 2f * raw)
-                val prev = s - 1
-                when (s % 4) {
-                    0 -> {
-                        drawPic(canvas, prev, 1f, 255, 1f, 0f)
-                        drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
-                    }
-                    1 -> {
-                        drawPic(canvas, prev, 1f, 255, 1f, -p * w * 0.3f)
-                        drawPic(canvas, s, t, 255, 1f, (1f - p) * w)
-                    }
-                    2 -> {
-                        drawPic(canvas, s, t, 255, 1f, 0f)
-                        drawPic(canvas, prev, 1f, (255 * (1f - p)).toInt(), 1f + p * 0.5f, 0f)
-                    }
-                    else -> {
-                        if (p < 0.5f) {
-                            drawPic(canvas, prev, 1f, 255, 1f, 0f)
-                        } else {
-                            drawPic(canvas, s, t, 255, 1f, 0f)
-                        }
-                        val f = 1f - abs(2f * p - 1f)
-                        flashPaint.alpha = (200 * f).toInt()
-                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
-                    }
-                }
+                val p = if (name == "train") raw else raw * raw * (3f - 2f * raw)
+                drawTransition(canvas, name, s, t, p, i)
             } else {
                 drawPic(canvas, s, t, 255, 1f, 0f)
             }
 
             if (i < fps) {
-                flashPaint.color = Color.BLACK
-                flashPaint.alpha = 255 - (255 * i / fps)
-                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
-                flashPaint.color = Color.WHITE
+                tintPaint.color = Color.BLACK
+                tintPaint.alpha = 255 - (255 * i / fps)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
             }
 
             // Lyrics
