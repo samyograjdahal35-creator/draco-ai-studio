@@ -32,13 +32,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import kotlin.math.roundToInt
 
 const val CF_TOKEN_KEY = "cf_token"
 const val CF_ACCOUNT_KEY = "cf_account"
+const val MAX_SCENES = 12
+
+// गीतको लम्बाइ हेरेर कति दृश्य चाहिन्छ (लगभग हरेक २.५ सेकेन्डमा एउटा, ५ देखि १२)
+fun sceneCountFor(file: File): Int {
+    val sec = try {
+        songDurationUs(file) / 1000000f
+    } catch (e: Throwable) {
+        24f
+    }
+    return (sec / 2.5f).roundToInt().coerceIn(5, MAX_SCENES)
+}
 
 fun planFromSong(key: String, file: File): String {
     if (file.length() > 12 * 1024 * 1024) throw Exception("The song audio is too big for now.")
     val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+    val n = sceneCountFor(file)
     val prompt = "Listen to this song carefully. Reply in plain text with these parts, " +
         "numbered 1 to 8:\n" +
         "1) Language of the song.\n" +
@@ -52,10 +65,12 @@ fun planFromSong(key: String, file: File): String {
         "5) One boy and one girl for a story. Write exactly two lines, " +
         "one starting with 'Boy:' and one starting with 'Girl:', " +
         "each with hair, clothes and age.\n" +
-        "6) Eight scenes for an anime music video. Write exactly eight lines, " +
-        "each starting with 'Scene 1:', 'Scene 2:' and so on up to 'Scene 8:'. " +
+        "6) Exactly " + n + " scenes for an anime music video, in the same order as the song. " +
+        "Write exactly " + n + " lines, each starting with 'Scene 1:', 'Scene 2:' and so on " +
+        "up to 'Scene " + n + ":'. " +
         "Each scene is one short English sentence for an image generator, " +
         "using the same boy and girl, with the characters in the centre of the picture. " +
+        "Make each scene look different (place, light, pose). " +
         "If the narrator is the boy, most scenes must focus on the boy's face, feelings " +
         "and surroundings, and the girl appears only in memories or far away. " +
         "If the narrator is the girl, do the same for the girl. " +
@@ -90,7 +105,7 @@ fun findScenes(text: String): List<String> {
         val m = re.find(line.trim())
         if (m != null) list.add(m.groupValues[1].replace("*", "").trim())
     }
-    return list
+    return list.take(MAX_SCENES)
 }
 
 fun findLook(text: String): String {
@@ -166,7 +181,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         status = "Song ready ($mb MB). Draco is listening... (wait 1-2 minutes)"
                     }
                     text = planFromSong(key, file)
-                    msg = "Done ✅ Font: " + findLook(text) +
+                    msg = "Done ✅ Scenes: " + findScenes(text).size +
+                        " · Font: " + findLook(text) +
                         " · Narrator: " + findNarrator(text) +
                         " · Transitions: " + findStyles(text).size +
                         ". Now press Make photos."
@@ -236,7 +252,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                     val done = bmp
                     handler.post { pictures.add(done) }
                 }
-                msg = "All photos ready ✅ Now press Make video."
+                msg = "All " + scenes.size + " photos ready ✅ Now press Make video."
             } catch (e: Throwable) {
                 msg = "Error: " + (e.message ?: e.toString())
             }
@@ -264,7 +280,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                 val ok = saveVideo(context, f)
                 f.delete()
                 msg = if (ok) {
-                    "Video ready ✅ (saved in Movies/Draco) · lyrics: " + lyrics.size +
+                    "Video ready ✅ (saved in Movies/Draco) · photos: " + list.size +
+                        " · lyrics: " + lyrics.size +
                         " · font: " + look + " · transitions: " + styles.joinToString(",")
                 } else {
                     "Video was made but could not be saved."
