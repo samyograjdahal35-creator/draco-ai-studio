@@ -53,7 +53,7 @@ fun planFromSong(key: String, file: File): String {
     val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
     val n = sceneCountFor(file)
     val prompt = "Listen to this song carefully. Reply in plain text with these parts, " +
-        "numbered 1 to 8:\n" +
+        "numbered 1 to 10:\n" +
         "1) Language of the song.\n" +
         "2) Mood in three words.\n" +
         "3) The lyrics written in ROMAN letters (English alphabet, as people would type " +
@@ -85,7 +85,13 @@ fun planFromSong(key: String, file: File): String {
         "fade, heart, slide, train, zoom, whip, glitch, glow, flash, circle, wipe, blinds, " +
         "spin, dip, sparkle. Use heart, glow, sparkle, circle for love; " +
         "dip, fade, slide for sadness; whip, glitch, flash, spin for energy; " +
-        "train, wipe, blinds for journeys and separation."
+        "train, wipe, blinds for journeys and separation.\n" +
+        "9) The best effects laid over the video. Write exactly one line: " +
+        "'Effects: word, word' with 1 to 3 words chosen only from: rain, dust, grain, vignette. " +
+        "rain for rainy, monsoon or sad songs; dust for dreamy or romantic songs; " +
+        "grain for old or nostalgic songs; vignette for dark or emotional songs.\n" +
+        "10) The colour mood. Write exactly one line: 'Grade: warm' or 'Grade: cool' " +
+        "or 'Grade: none'. warm for love and nostalgia, cool for sadness and night."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
 }
 
@@ -124,6 +130,23 @@ fun findStyles(text: String): List<String> {
         if (word in ALL_STYLES && word !in list) list.add(word)
     }
     return list
+}
+
+fun findEffects(text: String): List<String> {
+    val value = findLine(text, "effects").lowercase()
+    val list = ArrayList<String>()
+    for (part in value.split(",", " ", "/")) {
+        val word = part.filter { it.isLetter() }
+        if (word in ALL_EFFECTS && word !in list) list.add(word)
+    }
+    return list
+}
+
+fun findGrade(text: String): String {
+    val value = findLine(text, "grade").lowercase()
+    if (value.contains("warm")) return "warm"
+    if (value.contains("cool")) return "cool"
+    return "none"
 }
 
 fun findNarrator(text: String): String {
@@ -185,6 +208,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         " · Font: " + findLook(text) +
                         " · Narrator: " + findNarrator(text) +
                         " · Transitions: " + findStyles(text).size +
+                        " · Effects: " + findEffects(text).joinToString(",") +
+                        " · Grade: " + findGrade(text) +
                         ". Now press Make photos."
                 } catch (e: Throwable) {
                     msg = if (e.message == "NO_AUDIO") {
@@ -270,11 +295,15 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         val lyrics = parseLyrics(result)
         val styles = findStyles(result)
         val look = findLook(result)
+        val effectNames = findEffects(result)
+        val grade = findGrade(result)
         busy = true
         Thread {
             var msg = ""
             try {
-                val f = makeLyricsVideo(context, list, song, lyrics, styles, look) { s ->
+                val f = makeLyricsVideo(
+                    context, list, song, lyrics, styles, look, effectNames, grade
+                ) { s ->
                     handler.post { status = s }
                 }
                 val ok = saveVideo(context, f)
@@ -282,7 +311,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                 msg = if (ok) {
                     "Video ready ✅ (saved in Movies/Draco) · photos: " + list.size +
                         " · lyrics: " + lyrics.size +
-                        " · font: " + look + " · transitions: " + styles.joinToString(",")
+                        " · font: " + look + " · effects: " + effectNames.joinToString(",") +
+                        " · transitions: " + styles.joinToString(",")
                 } else {
                     "Video was made but could not be saved."
                 }
