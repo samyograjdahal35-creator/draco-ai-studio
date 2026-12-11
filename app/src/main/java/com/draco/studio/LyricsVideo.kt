@@ -23,8 +23,64 @@ import kotlin.math.sin
 data class LyricLine(val startSec: Float, val text: String)
 
 val ALL_STYLES = listOf(
-    "fade", "heart", "slide", "train", "zoom", "whip", "glitch", "glow", "flash"
+    "fade", "heart", "slide", "train", "zoom", "whip", "glitch", "glow", "flash",
+    "circle", "wipe", "blinds", "spin", "dip", "sparkle"
 )
+
+val ALL_LOOKS = listOf("romantic", "sad", "neon", "retro", "bold", "elegant", "fire")
+
+class LookSpec(
+    val typeface: Typeface,
+    val color: Int,
+    val glow: Int,
+    val glowSize: Float,
+    val sizeFactor: Float,
+    val spacing: Float,
+    val upper: Boolean,
+    val outline: Boolean,
+    val anim: String,
+    val center: Boolean
+)
+
+fun lookSpec(name: String): LookSpec {
+    return when (name.lowercase()) {
+        "romantic" -> LookSpec(
+            Typeface.create("cursive", Typeface.NORMAL),
+            Color.WHITE, Color.rgb(255, 120, 170), 0.35f, 0.075f, 0f,
+            false, false, "rise", false
+        )
+        "sad" -> LookSpec(
+            Typeface.create(Typeface.SERIF, Typeface.ITALIC),
+            Color.rgb(225, 232, 245), Color.rgb(120, 150, 210), 0.25f, 0.058f, 0.02f,
+            false, false, "fade", false
+        )
+        "neon" -> LookSpec(
+            Typeface.create("sans-serif-black", Typeface.NORMAL),
+            Color.WHITE, Color.rgb(0, 230, 255), 0.5f, 0.05f, 0.12f,
+            true, false, "pop", true
+        )
+        "retro" -> LookSpec(
+            Typeface.create("casual", Typeface.NORMAL),
+            Color.rgb(255, 226, 140), Color.rgb(255, 150, 60), 0.2f, 0.062f, 0f,
+            false, false, "type", false
+        )
+        "bold" -> LookSpec(
+            Typeface.create("sans-serif-condensed", Typeface.BOLD),
+            Color.WHITE, Color.BLACK, 0.1f, 0.075f, 0.05f,
+            true, true, "pop", true
+        )
+        "fire" -> LookSpec(
+            Typeface.create("sans-serif-black", Typeface.NORMAL),
+            Color.rgb(255, 235, 200), Color.rgb(255, 90, 20), 0.45f, 0.058f, 0.04f,
+            true, false, "rise", true
+        )
+        else -> LookSpec(
+            Typeface.create("sans-serif-light", Typeface.NORMAL),
+            Color.WHITE, Color.WHITE, 0.15f, 0.054f, 0.15f,
+            false, false, "fade", false
+        )
+    }
+}
 
 fun songDurationUs(file: File): Long {
     val ex = MediaExtractor()
@@ -61,11 +117,13 @@ fun makeLyricsVideo(
     song: File,
     lyrics: List<LyricLine>,
     styles: List<String> = emptyList(),
+    look: String = "elegant",
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
     val chosen = styles.filter { it in ALL_STYLES }
     val names = if (chosen.isEmpty()) ALL_STYLES else chosen
+    val lk = lookSpec(look)
     val w = 720
     val h = 1280
     val fps = 24
@@ -145,12 +203,22 @@ fun makeLyricsVideo(
     barPaint.color = Color.BLACK
     val flashPaint = Paint()
     flashPaint.color = Color.WHITE
-    val tintPaint = Paint()
+    val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val trainPaint = Paint()
     val heartStroke = Paint(Paint.ANTI_ALIAS_FLAG)
     heartStroke.style = Paint.Style.STROKE
     heartStroke.strokeWidth = 10f
     heartStroke.color = Color.rgb(255, 92, 138)
+    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    ringPaint.style = Paint.Style.STROKE
+    ringPaint.strokeWidth = 8f
+    ringPaint.color = Color.WHITE
+    val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    edgePaint.style = Paint.Style.STROKE
+    edgePaint.strokeWidth = 6f
+    edgePaint.color = Color.WHITE
+    val circlePath = Path()
+    val wipePath = Path()
     val bar = h * 0.12f
 
     // मुटुको आकार (एकाइ नाप, केन्द्र 0,0)
@@ -175,10 +243,16 @@ fun makeLyricsVideo(
     val markX = (w - markPaint.measureText(label)) / 2f
     val markY = h - bar - h * 0.018f
 
-    // Lyrics (तल-बायाँ, सेतो, छायाँसहित)
+    // Lyrics: गीतको look अनुसार
     val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    lyricPaint.color = Color.WHITE
-    lyricPaint.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    lyricPaint.color = lk.color
+    lyricPaint.typeface = lk.typeface
+    lyricPaint.letterSpacing = lk.spacing
+    val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    outlinePaint.style = Paint.Style.STROKE
+    outlinePaint.color = Color.BLACK
+    outlinePaint.typeface = lk.typeface
+    outlinePaint.letterSpacing = lk.spacing
     val lyricX = w * 0.07f
     val lyricY = h - bar - h * 0.085f
     val maxLyricWidth = w * 0.86f
@@ -238,10 +312,10 @@ fun makeLyricsVideo(
     }
 
     fun styleLength(name: String): Int {
-        return if (name == "heart" || name == "train" || name == "glitch") {
-            fps
-        } else {
-            (fps * 0.6f).toInt()
+        return when (name) {
+            "heart", "train", "glitch", "circle", "spin" -> fps
+            "dip" -> (fps * 0.9f).toInt()
+            else -> (fps * 0.6f).toInt()
         }
     }
 
@@ -317,6 +391,77 @@ fun makeLyricsVideo(
                     }
                 }
             }
+            "circle" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                val r = 780f * p
+                if (r > 1f) {
+                    circlePath.reset()
+                    circlePath.addCircle(w / 2f, h / 2f, r, Path.Direction.CW)
+                    canvas.save()
+                    canvas.clipPath(circlePath)
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                    canvas.restore()
+                    ringPaint.alpha = (255 * (1f - p)).toInt()
+                    canvas.drawCircle(w / 2f, h / 2f, r, ringPaint)
+                }
+            }
+            "wipe" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                val slant = h * 0.4f
+                val d = p * (w + slant)
+                wipePath.reset()
+                wipePath.moveTo(0f, 0f)
+                wipePath.lineTo(d, 0f)
+                wipePath.lineTo(d - slant, h.toFloat())
+                wipePath.lineTo(0f, h.toFloat())
+                wipePath.close()
+                canvas.save()
+                canvas.clipPath(wipePath)
+                drawPic(canvas, s, t, 255, 1f, 0f)
+                canvas.restore()
+                edgePaint.alpha = (220 * (1f - p)).toInt()
+                canvas.drawLine(d, 0f, d - slant, h.toFloat(), edgePaint)
+            }
+            "blinds" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                val n = 8
+                val stripH = h / n
+                for (k in 0 until n) {
+                    val y0 = (k * stripH).toFloat()
+                    canvas.save()
+                    canvas.clipRect(0f, y0, w.toFloat(), y0 + stripH * p)
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                    canvas.restore()
+                }
+            }
+            "spin" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                canvas.save()
+                canvas.rotate((1f - p) * -20f, w / 2f, h / 2f)
+                drawPic(canvas, s, t, (255 * p).toInt(), 1f + (1f - p) * 0.5f, 0f)
+                canvas.restore()
+            }
+            "dip" -> {
+                if (p < 0.5f) {
+                    drawPic(canvas, prev, 1f, (255 * (1f - 2f * p)).toInt(), 1f, 0f)
+                } else {
+                    drawPic(canvas, s, t, (255 * (2f * p - 1f)).toInt(), 1f, 0f)
+                }
+            }
+            "sparkle" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
+                val amp = sin(p * 3.1416f)
+                tintPaint.color = Color.rgb(255, 240, 200)
+                tintPaint.alpha = (230 * amp).toInt()
+                for (k in 0 until 40) {
+                    val x = ((k * 7919) % w).toFloat()
+                    val y0 = ((k * 5393) % h).toFloat() - p * h * 0.4f
+                    val y = if (y0 < 0f) y0 + h else y0
+                    val r = (3f + (k % 4) * 2f) * amp + 1f
+                    canvas.drawCircle(x, y, r, tintPaint)
+                }
+            }
             else -> {
                 // glitch
                 val amp = 70f * sin(p * 3.1416f)
@@ -377,18 +522,40 @@ fun makeLyricsVideo(
                 val next = if (li + 1 < lyrics.size) lyrics[li + 1].startSec else start + 4f
                 val end = min(next, start + 5f)
                 if (sec >= start && sec < end) {
-                    val fadeIn = min(1f, (sec - start) / 0.25f)
+                    val fadeIn = min(1f, (sec - start) / 0.3f)
                     val fadeOut = min(1f, (end - sec) / 0.25f)
                     val a = max(0f, min(fadeIn, fadeOut))
-                    var size = w * 0.058f
+                    val full = if (lk.upper) line.text.uppercase() else line.text
+                    var size = w * lk.sizeFactor
                     lyricPaint.textSize = size
-                    while (lyricPaint.measureText(line.text) > maxLyricWidth && size > 20f) {
+                    while (lyricPaint.measureText(full) > maxLyricWidth && size > 20f) {
                         size -= 2f
                         lyricPaint.textSize = size
                     }
+                    val shown = if (lk.anim == "type") {
+                        val n = (full.length * min(1f, (sec - start) / 0.9f)).toInt()
+                        full.substring(0, max(0, min(n, full.length)))
+                    } else {
+                        full
+                    }
+                    val tw = lyricPaint.measureText(full)
+                    val x = if (lk.center) (w - tw) / 2f else lyricX
+                    val rise = if (lk.anim == "rise") (1f - fadeIn) * 36f else 0f
+                    val pop = if (lk.anim == "pop") 1f + 0.3f * (1f - fadeIn) else 1f
+                    canvas.save()
+                    canvas.scale(pop, pop, x + tw / 2f, lyricY)
+                    if (lk.outline) {
+                        outlinePaint.textSize = size
+                        outlinePaint.strokeWidth = size * 0.14f
+                        outlinePaint.alpha = (255 * a).toInt()
+                        canvas.drawText(shown, x, lyricY + rise, outlinePaint)
+                    }
                     lyricPaint.alpha = (255 * a).toInt()
-                    lyricPaint.setShadowLayer(size * 0.15f, 0f, size * 0.05f, Color.BLACK)
-                    canvas.drawText(line.text, lyricX, lyricY, lyricPaint)
+                    lyricPaint.setShadowLayer(size * lk.glowSize, 0f, 0f, lk.glow)
+                    canvas.drawText(shown, x, lyricY + rise, lyricPaint)
+                    lyricPaint.setShadowLayer(size * 0.08f, 0f, size * 0.04f, Color.BLACK)
+                    canvas.drawText(shown, x, lyricY + rise, lyricPaint)
+                    canvas.restore()
                     break
                 }
             }
