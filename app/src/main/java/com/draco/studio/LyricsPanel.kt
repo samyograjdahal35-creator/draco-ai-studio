@@ -39,41 +39,84 @@ const val CF_ACCOUNT_KEY = "cf_account"
 fun planFromSong(key: String, file: File): String {
     if (file.length() > 12 * 1024 * 1024) throw Exception("The song audio is too big for now.")
     val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-    val prompt = "Listen to this song carefully. Reply in plain text with these parts:\n" +
+    val prompt = "Listen to this song carefully. Reply in plain text with these parts, " +
+        "numbered 1 to 8:\n" +
         "1) Language of the song.\n" +
         "2) Mood in three words.\n" +
         "3) The lyrics written in ROMAN letters (English alphabet, as people would type " +
         "them in a chat), never in Devanagari or any other script. " +
         "One line per row, each row starting with the start time in this format: " +
         "0:05 Lyric words here. Use minutes:seconds. Keep each lyric line short.\n" +
-        "4) One boy and one girl for a story. Write exactly two lines, " +
+        "4) Whose feelings does the song express? Write exactly one line: " +
+        "'Narrator: boy' or 'Narrator: girl' or 'Narrator: both'.\n" +
+        "5) One boy and one girl for a story. Write exactly two lines, " +
         "one starting with 'Boy:' and one starting with 'Girl:', " +
         "each with hair, clothes and age.\n" +
-        "5) Eight scenes for an anime music video. Write exactly eight lines, " +
+        "6) Eight scenes for an anime music video. Write exactly eight lines, " +
         "each starting with 'Scene 1:', 'Scene 2:' and so on up to 'Scene 8:'. " +
         "Each scene is one short English sentence for an image generator, " +
-        "using the same boy and girl, with the characters in the centre of the picture.\n" +
-        "6) The best font style for this mood, in a few words."
+        "using the same boy and girl, with the characters in the centre of the picture. " +
+        "If the narrator is the boy, most scenes must focus on the boy's face, feelings " +
+        "and surroundings, and the girl appears only in memories or far away. " +
+        "If the narrator is the girl, do the same for the girl. " +
+        "If both, show both equally. Show emotion clearly in every scene.\n" +
+        "7) The best look for the lyrics text. Write exactly one line: " +
+        "'Font: word' where word is ONE of: romantic, sad, neon, retro, bold, elegant, fire. " +
+        "romantic is for love songs, sad for heartbreak, neon for party or fast songs, " +
+        "retro for old songs, bold for punchy hook songs, elegant for calm songs, " +
+        "fire for intense passionate songs.\n" +
+        "8) The best scene changes for this mood. Write exactly one line: " +
+        "'Transitions: word, word, word, word' with 4 to 6 words chosen only from: " +
+        "fade, heart, slide, train, zoom, whip, glitch, glow, flash, circle, wipe, blinds, " +
+        "spin, dip, sparkle. Use heart, glow, sparkle, circle for love; " +
+        "dip, fade, slide for sadness; whip, glitch, flash, spin for energy; " +
+        "train, wipe, blinds for journeys and separation."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
 }
 
 fun findLine(text: String, word: String): String {
-    val re = Regex("^\\W*" + word + "\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
+    val re = Regex("^[^A-Za-z]*" + word + "\\s*[:\\-]\\s*(.+)$", RegexOption.IGNORE_CASE)
     for (line in text.lines()) {
         val m = re.find(line.trim())
-        if (m != null) return m.groupValues[1].trim()
+        if (m != null) return m.groupValues[1].replace("*", "").trim()
     }
     return ""
 }
 
 fun findScenes(text: String): List<String> {
-    val re = Regex("^\\W*scene\\s*\\d+\\s*[:.\\-]\\s*(.+)$", RegexOption.IGNORE_CASE)
+    val re = Regex("^[^A-Za-z]*scene\\s*\\d+\\s*[:.\\-]\\s*(.+)$", RegexOption.IGNORE_CASE)
     val list = ArrayList<String>()
     for (line in text.lines()) {
         val m = re.find(line.trim())
-        if (m != null) list.add(m.groupValues[1].trim())
+        if (m != null) list.add(m.groupValues[1].replace("*", "").trim())
     }
     return list
+}
+
+fun findLook(text: String): String {
+    val value = findLine(text, "font").lowercase()
+    for (name in ALL_LOOKS) {
+        if (value.contains(name)) return name
+    }
+    return "elegant"
+}
+
+fun findStyles(text: String): List<String> {
+    val value = findLine(text, "transitions").lowercase()
+    val list = ArrayList<String>()
+    for (part in value.split(",", " ", "/")) {
+        val word = part.filter { it.isLetter() }
+        if (word in ALL_STYLES && word !in list) list.add(word)
+    }
+    return list
+}
+
+fun findNarrator(text: String): String {
+    val value = findLine(text, "narrator").lowercase()
+    if (value.contains("both")) return "both"
+    if (value.contains("girl")) return "girl"
+    if (value.contains("boy")) return "boy"
+    return "both"
 }
 
 fun parseLyrics(text: String): List<LyricLine> {
@@ -123,7 +166,10 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         status = "Song ready ($mb MB). Draco is listening... (wait 1-2 minutes)"
                     }
                     text = planFromSong(key, file)
-                    msg = "Done ✅ Now press Make photos."
+                    msg = "Done ✅ Font: " + findLook(text) +
+                        " · Narrator: " + findNarrator(text) +
+                        " · Transitions: " + findStyles(text).size +
+                        ". Now press Make photos."
                 } catch (e: Throwable) {
                     msg = if (e.message == "NO_AUDIO") {
                         "This video has no sound."
@@ -156,6 +202,12 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         }
         val boy = findLine(result, "boy")
         val girl = findLine(result, "girl")
+        val narrator = findNarrator(result)
+        val focus = when (narrator) {
+            "boy" -> " Main focus: the boy's face and feelings, the girl is less visible."
+            "girl" -> " Main focus: the girl's face and feelings, the boy is less visible."
+            else -> ""
+        }
         busy = true
         pictures.clear()
         Thread {
@@ -168,7 +220,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         "detailed painted background, Japanese anime movie look, " +
                         "not photorealistic, not a photo, characters in the centre. " +
                         "Characters: a boy (" + boy + ") and a girl (" + girl + "). " +
-                        "Scene: " + scene
+                        "Scene: " + scene + "." + focus
                     var bmp: Bitmap? = null
                     var last: Exception? = null
                     for (attempt in 1..2) {
@@ -200,17 +252,20 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         if (busy || song == null || pictures.isEmpty()) return
         val list = pictures.toList()
         val lyrics = parseLyrics(result)
+        val styles = findStyles(result)
+        val look = findLook(result)
         busy = true
         Thread {
             var msg = ""
             try {
-                val f = makeLyricsVideo(context, list, song, lyrics) { s ->
+                val f = makeLyricsVideo(context, list, song, lyrics, styles, look) { s ->
                     handler.post { status = s }
                 }
                 val ok = saveVideo(context, f)
                 f.delete()
                 msg = if (ok) {
-                    "Video ready ✅ (saved in Movies/Draco) · lyrics lines: " + lyrics.size
+                    "Video ready ✅ (saved in Movies/Draco) · lyrics: " + lyrics.size +
+                        " · font: " + look + " · transitions: " + styles.joinToString(",")
                 } else {
                     "Video was made but could not be saved."
                 }
