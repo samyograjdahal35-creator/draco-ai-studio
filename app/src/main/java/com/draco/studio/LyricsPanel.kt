@@ -53,7 +53,7 @@ fun planFromSong(key: String, file: File): String {
     val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
     val n = sceneCountFor(file)
     val prompt = "Listen to this song carefully. Reply in plain text with these parts, " +
-        "numbered 1 to 10:\n" +
+        "numbered 1 to 11:\n" +
         "1) Language of the song.\n" +
         "2) Mood in three words.\n" +
         "3) The lyrics written in ROMAN letters (English alphabet, as people would type " +
@@ -81,17 +81,26 @@ fun planFromSong(key: String, file: File): String {
         "retro for old songs, bold for punchy hook songs, elegant for calm songs, " +
         "fire for intense passionate songs.\n" +
         "8) The best scene changes for this mood. Write exactly one line: " +
-        "'Transitions: word, word, word, word' with 4 to 6 words chosen only from: " +
+        "'Transitions: word, word, word, word, word, word' with 5 to 8 words chosen only from: " +
         "fade, heart, slide, train, zoom, whip, glitch, glow, flash, circle, wipe, blinds, " +
-        "spin, dip, sparkle. Use heart, glow, sparkle, circle for love; " +
-        "dip, fade, slide for sadness; whip, glitch, flash, spin for energy; " +
-        "train, wipe, blinds for journeys and separation.\n" +
+        "spin, dip, sparkle, pushup, doors, diamond, clock, burn. " +
+        "Use heart, glow, sparkle, circle, diamond for love; " +
+        "dip, fade, slide, doors for sadness; whip, glitch, flash, spin, burn for energy; " +
+        "train, wipe, blinds, pushup, clock for journeys and separation.\n" +
         "9) The best effects laid over the video. Write exactly one line: " +
-        "'Effects: word, word' with 1 to 3 words chosen only from: rain, dust, grain, vignette. " +
+        "'Effects: word, word' with 1 to 3 words chosen only from: " +
+        "rain, dust, grain, vignette, sakura, bokeh, lightleak, stars. " +
         "rain for rainy, monsoon or sad songs; dust for dreamy or romantic songs; " +
-        "grain for old or nostalgic songs; vignette for dark or emotional songs.\n" +
+        "grain for old or nostalgic songs; vignette for dark or emotional songs; " +
+        "sakura for gentle, spring or romantic songs; bokeh for night, city or dreamy songs; " +
+        "lightleak for warm memories; stars for night and longing.\n" +
         "10) The colour mood. Write exactly one line: 'Grade: warm' or 'Grade: cool' " +
-        "or 'Grade: none'. warm for love and nostalgia, cool for sadness and night."
+        "or 'Grade: none'. warm for love and nostalgia, cool for sadness and night.\n" +
+        "11) Split the song into 3 to 8 sections (intro, verse, chorus, bridge, outro). " +
+        "Write one line per section, exactly like this: 'Section 1: 0:00-0:20 calm'. " +
+        "After the time range write ONE word: calm (soft, slow, sad or quiet part), " +
+        "medium (steady part) or intense (loud, fast, emotional high point or chorus). " +
+        "The sections must cover the whole song from 0:00 to the end."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
 }
 
@@ -210,6 +219,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         " · Transitions: " + findStyles(text).size +
                         " · Effects: " + findEffects(text).joinToString(",") +
                         " · Grade: " + findGrade(text) +
+                        " · Sections: " + parseSections(text).size +
                         ". Now press Make photos."
                 } catch (e: Throwable) {
                     msg = if (e.message == "NO_AUDIO") {
@@ -297,12 +307,13 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         val look = findLook(result)
         val effectNames = findEffects(result)
         val grade = findGrade(result)
+        val sections = parseSections(result)
         busy = true
         Thread {
             var msg = ""
             try {
                 val f = makeLyricsVideo(
-                    context, list, song, lyrics, styles, look, effectNames, grade
+                    context, list, song, lyrics, styles, look, effectNames, grade, sections
                 ) { s ->
                     handler.post { status = s }
                 }
@@ -312,6 +323,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                     "Video ready ✅ (saved in Movies/Draco) · photos: " + list.size +
                         " · lyrics: " + lyrics.size +
                         " · font: " + look + " · effects: " + effectNames.joinToString(",") +
+                        " · sections: " + sections.size +
                         " · transitions: " + styles.joinToString(",")
                 } else {
                     "Video was made but could not be saved."
