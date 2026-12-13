@@ -325,7 +325,7 @@ fun makeLyricsVideo(
     val maxLyricWidth = w * 0.86f
 
     // क्रपका चार तरिका: पूरा, अनुहार क्लोज-अप, छेउको भाग, धेरै नजिकको क्लोज-अप
-    val levels = floatArrayOf(1.0f, 1.65f, 1.4f, 2.3f)
+    val levels = floatArrayOf(1.0f, 1.3f, 1.2f, 1.5f)
     val fys = floatArrayOf(0.5f, 0.38f, 0.5f, 0.33f)
 
     // एउटा कट: फोटो = picOf[cut], क्रपको तरिका = variantOf[cut]
