@@ -34,10 +34,6 @@ val ALL_STYLES = listOf(
 // गीतको एउटा भाग: सुरु, अन्त्य र जोश (0 = शान्त, 1 = मध्यम, 2 = तेज)
 data class Section(val startSec: Float, val endSec: Float, val energy: Int)
 
-val CALM_STYLES = listOf("fade", "dip", "slide", "glow", "circle", "doors")
-val MID_STYLES = listOf("zoom", "heart", "wipe", "sparkle", "blinds", "diamond", "pushup", "clock")
-val HARD_STYLES = listOf("whip", "flash", "glitch", "spin", "train", "burn")
-
 fun parseSections(text: String): List<Section> {
     val re = Regex(
         "^[^A-Za-z]*section\\s*\\d*\\s*[:.\\-]?\\s*(\\d{1,2}):(\\d{2})\\s*[-\u2013\u2014]\\s*(\\d{1,2}):(\\d{2})\\D+?(calm|medium|intense)",
@@ -66,24 +62,23 @@ fun energyAt(sections: List<Section>, sec: Float): Int {
     return 1
 }
 
-fun pickTransition(energy: Int, aiNames: List<String>, cut: Int): String {
+// edit style को आफ्नै transition सूचीबाट छान्ने। Gemini ले मनपराएका भए तिनलाई प्राथमिकता
+fun pickTransition(spec: EditSpec, energy: Int, aiNames: List<String>, cut: Int): String {
     val pool = when (energy) {
-        0 -> CALM_STYLES
-        2 -> HARD_STYLES
-        else -> MID_STYLES
+        0 -> spec.calm
+        2 -> spec.hard
+        else -> spec.mid
     }
     val liked = pool.filter { it in aiNames }
     val list = if (liked.size >= 2) liked else pool
-    return list[cut % list.size]
+    return list[(cut + cut / list.size) % list.size]
 }
 
-// शान्त भागमा सिधा कट हुँदैन, तेज भागमा धेरै हुन्छ
-fun isHardCut(energy: Int, cut: Int): Boolean {
-    return when (energy) {
-        0 -> false
-        2 -> cut % 2 == 0
-        else -> cut % 4 == 0
-    }
+// सिधा कट: शान्त भागमा कहिल्यै हुँदैन, तेज भागमा धेरै हुन्छ। hardEvery = 0 भए कहिल्यै हुँदैन
+fun isHardCut(spec: EditSpec, energy: Int, cut: Int): Boolean {
+    if (spec.hardEvery <= 0 || energy == 0) return false
+    val n = if (energy == 2) max(2, spec.hardEvery / 2) else spec.hardEvery
+    return cut % n == 0
 }
 
 // झटकाको बल: शान्तमा कम, तेजमा धेरै
@@ -179,15 +174,21 @@ fun songDurationUs(file: File): Long {
     throw Exception("NO_AUDIO")
 }
 
-// कट कहाँ-कहाँ हुन्छन्: गीतको हरेक पङ्क्ति सुरु हुँदा, लामो भाग टुक्र्याएर
-fun buildCutStarts(durSec: Float, lyricStarts: List<Float>, picCount: Int): List<Float> {
-    val minLen = 0.6f
+// कट कहाँ-कहाँ हुन्छन्: गीतको हरेक पङ्क्ति सुरु हुँदा, लामो भाग edit style अनुसार टुक्र्याएर
+fun buildCutStarts(
+    durSec: Float,
+    lyricStarts: List<Float>,
+    picCount: Int,
+    spec: EditSpec
+): List<Float> {
+    val minLen = spec.minCut
     val kept = ArrayList<Float>()
     kept.add(0f)
     for (x in lyricStarts.sorted()) {
         if (x > 0.3f && x < durSec - 0.5f && x - kept.last() >= minLen) kept.add(x)
     }
-    var maxLen = 1.8f
+    val need = max(picCount, (picCount * spec.cutsPerPic).toInt())
+    var maxLen = spec.maxCut
     var out = ArrayList<Float>()
     while (true) {
         out = ArrayList()
@@ -195,11 +196,13 @@ fun buildCutStarts(durSec: Float, lyricStarts: List<Float>, picCount: Int): List
             val start = kept[idx]
             val end = if (idx + 1 < kept.size) kept[idx + 1] else durSec
             val len = end - start
-            val parts = max(1, ceil(len / maxLen).toInt())
+            val byMax = ceil(len / maxLen).toInt()
+            val byMin = max(1, (len / minLen).toInt())
+            val parts = max(1, min(byMax, byMin))
             for (k in 0 until parts) out.add(start + len * k / parts)
         }
-        if (out.size >= picCount * 2 || maxLen <= 0.8f) break
-        maxLen -= 0.2f
+        if (out.size >= need || maxLen <= minLen) break
+        maxLen -= 0.1f
     }
     return out
 }
@@ -214,21 +217,26 @@ fun makeLyricsVideo(
     effectNames: List<String> = emptyList(),
     grade: String = "none",
     sections: List<Section> = emptyList(),
+    edit: String = "cinematic",
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
     val chosen = styles.filter { it in ALL_STYLES }
     val names = if (chosen.isEmpty()) ALL_STYLES else chosen
     val lk = lookSpec(look)
+    val spec = editSpec(edit)
     val w = 720
     val h = 1280
     val fps = 24
-    val effects = Effects(w, h, effectNames, grade)
+    // edit style को आफ्नै effect पहिले, अनि Gemini ले छानेका (जम्मा ४ वटासम्म)
+    val effectList = (spec.effects + effectNames).filter { it in ALL_EFFECTS }.distinct().take(4)
+    val gradeUse = if (grade == "none") spec.grade else grade
+    val effects = Effects(w, h, effectList, gradeUse)
     val durUs = songDurationUs(song)
     val total = max(fps, (durUs * fps / 1000000L).toInt())
     val durSec = total.toFloat() / fps
     val lyricStarts = lyrics.map { it.startSec }
-    val starts = buildCutStarts(durSec, lyricStarts, pics.size)
+    val starts = buildCutStarts(durSec, lyricStarts, pics.size, spec)
     val cuts = starts.size
     val cutEnergy = IntArray(cuts) { energyAt(sections, starts[it]) }
     val cutStartFrame = IntArray(cuts) { (starts[it] * fps).toInt() }
@@ -336,7 +344,8 @@ fun makeLyricsVideo(
     edgePaint.color = Color.WHITE
     val circlePath = Path()
     val wipePath = Path()
-    val bar = h * 0.12f
+    // माथि र तलको कालो पट्टी: edit style अनुसार
+    val bar = h * spec.barFrac
 
     // तल हल्का कालो छाया, ताकि lyrics सजिलै पढिन्छ
     val scrimTop = h - bar - h * 0.28f
@@ -392,7 +401,9 @@ fun makeLyricsVideo(
     val maxLyricWidth = w * 0.86f
 
     // क्रपका चार तरिका: पूरा, अनुहार क्लोज-अप, छेउको भाग, धेरै नजिकको क्लोज-अप
-    val levels = floatArrayOf(1.0f, 1.3f, 1.2f, 1.5f)
+    // (कति नजिक भन्ने edit style ले तय गर्छ)
+    val levels = spec.levels
+    val calmCap = if (spec.name == "sad") 1.6f else 1.2f
     val fys = floatArrayOf(0.5f, 0.38f, 0.5f, 0.33f)
 
     // एउटा कट: फोटो = picOf[cut], क्रपको तरिका = variantOf[cut]
@@ -410,8 +421,8 @@ fun makeLyricsVideo(
         val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
         val tt = t * t * (3f - 2f * t)
         val z = if (cut % 2 == 0) tt else 1f - tt
-        val lvl = if (cutEnergy[cut] == 0) min(levels[variant], 1.2f) else levels[variant]
-        val zoom = base * lvl * (1.0f + 0.12f * z) * extraScale
+        val lvl = if (cutEnergy[cut] == 0) min(levels[variant], calmCap) else levels[variant]
+        val zoom = base * lvl * (1.0f + spec.zoom * z) * extraScale
         val sw = pic.width * zoom
         val sh = pic.height * zoom
         val fx = if (variant == 2) (if (picIndex % 2 == 0) 0.3f else 0.7f) else 0.5f
@@ -725,14 +736,15 @@ fun makeLyricsVideo(
             val canvas: Canvas = surface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
 
-            // झटका: पङ्क्ति सुरु हुँदा र कट बदल्दा सानो zoom र कम्पन
+            // झटका: पङ्क्ति सुरु हुँदा र कट बदल्दा सानो zoom र कम्पन (बल edit style अनुसार)
             var sinceLyric = 99f
             for (ls in lyricStarts) {
                 val d = sec - ls
                 if (d >= 0f && d < sinceLyric) sinceLyric = d
             }
             val energy = cutEnergy[s]
-            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps)) * kickPower(energy)
+            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps)) *
+                kickPower(energy) * spec.kick
             val punch = 1f + 0.05f * kick
             val shakeX = sin(i * 2.1f) * 5f * kick
             val shakeY = sin(i * 1.7f + 1f) * 5f * kick
@@ -741,9 +753,9 @@ fun makeLyricsVideo(
             canvas.translate(shakeX, shakeY)
             canvas.scale(punch, punch, w / 2f, h / 2f)
 
-            // हरेक तेस्रो कट सिधा कट (हार्ड कट), बाँकीमा transition
-            val hard = isHardCut(energy, s)
-            val name = if (s > 0 && !hard) pickTransition(energy, names, s) else "cut"
+            // सिधा कट कति हुन्छ भन्ने edit style ले तय गर्छ, बाँकीमा transition
+            val hard = isHardCut(spec, energy, s)
+            val name = if (s > 0 && !hard) pickTransition(spec, energy, names, s) else "cut"
             val tf = if (name == "cut") 0 else max(1, min(styleLength(name), cutLen / 2))
 
             if (s > 0 && local < tf) {
