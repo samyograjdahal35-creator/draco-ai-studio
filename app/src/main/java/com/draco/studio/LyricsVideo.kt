@@ -27,8 +27,73 @@ data class LyricLine(val startSec: Float, val text: String)
 
 val ALL_STYLES = listOf(
     "fade", "heart", "slide", "train", "zoom", "whip", "glitch", "glow", "flash",
-    "circle", "wipe", "blinds", "spin", "dip", "sparkle"
+    "circle", "wipe", "blinds", "spin", "dip", "sparkle",
+    "pushup", "doors", "diamond", "clock", "burn"
 )
+
+// गीतको एउटा भाग: सुरु, अन्त्य र जोश (0 = शान्त, 1 = मध्यम, 2 = तेज)
+data class Section(val startSec: Float, val endSec: Float, val energy: Int)
+
+val CALM_STYLES = listOf("fade", "dip", "slide", "glow", "circle", "doors")
+val MID_STYLES = listOf("zoom", "heart", "wipe", "sparkle", "blinds", "diamond", "pushup", "clock")
+val HARD_STYLES = listOf("whip", "flash", "glitch", "spin", "train", "burn")
+
+fun parseSections(text: String): List<Section> {
+    val re = Regex(
+        "^[^A-Za-z]*section\\s*\\d*\\s*[:.\\-]?\\s*(\\d{1,2}):(\\d{2})\\s*[-\u2013\u2014]\\s*(\\d{1,2}):(\\d{2})\\D+?(calm|medium|intense)",
+        RegexOption.IGNORE_CASE
+    )
+    val list = ArrayList<Section>()
+    for (line in text.lines()) {
+        val m = re.find(line.trim())
+        if (m != null) {
+            val a = m.groupValues[1].toInt() * 60f + m.groupValues[2].toInt()
+            val b = m.groupValues[3].toInt() * 60f + m.groupValues[4].toInt()
+            val word = m.groupValues[5].lowercase()
+            val e = if (word == "calm") 0 else if (word == "intense") 2 else 1
+            if (b > a) list.add(Section(a, b, e))
+        }
+    }
+    return list.sortedBy { it.startSec }
+}
+
+// इन समयमा गीत कति जोशिलो छ (भाग भेटिएन भने मध्यम)
+fun energyAt(sections: List<Section>, sec: Float): Int {
+    for (s in sections) {
+        if (sec >= s.startSec && sec < s.endSec) return s.energy
+    }
+    if (sections.isNotEmpty() && sec >= sections.last().endSec) return sections.last().energy
+    return 1
+}
+
+fun pickTransition(energy: Int, aiNames: List<String>, cut: Int): String {
+    val pool = when (energy) {
+        0 -> CALM_STYLES
+        2 -> HARD_STYLES
+        else -> MID_STYLES
+    }
+    val liked = pool.filter { it in aiNames }
+    val list = if (liked.size >= 2) liked else pool
+    return list[cut % list.size]
+}
+
+// शान्त भागमा सिधा कट हुँदैन, तेज भागमा धेरै हुन्छ
+fun isHardCut(energy: Int, cut: Int): Boolean {
+    return when (energy) {
+        0 -> false
+        2 -> cut % 2 == 0
+        else -> cut % 4 == 0
+    }
+}
+
+// झटकाको बल: शान्तमा कम, तेजमा धेरै
+fun kickPower(energy: Int): Float {
+    return when (energy) {
+        0 -> 0.15f
+        2 -> 1.0f
+        else -> 0.6f
+    }
+}
 
 val ALL_LOOKS = listOf("romantic", "sad", "neon", "retro", "bold", "elegant", "fire")
 
@@ -148,6 +213,7 @@ fun makeLyricsVideo(
     look: String = "elegant",
     effectNames: List<String> = emptyList(),
     grade: String = "none",
+    sections: List<Section> = emptyList(),
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
@@ -164,6 +230,7 @@ fun makeLyricsVideo(
     val lyricStarts = lyrics.map { it.startSec }
     val starts = buildCutStarts(durSec, lyricStarts, pics.size)
     val cuts = starts.size
+    val cutEnergy = IntArray(cuts) { energyAt(sections, starts[it]) }
     val cutStartFrame = IntArray(cuts) { (starts[it] * fps).toInt() }
     // हरेक कटमा कुन फोटो र फोटोको कुन क्रप
     val picOf = IntArray(cuts)
@@ -341,8 +408,10 @@ fun makeLyricsVideo(
         val variant = variantOf[cut]
         val pic = pics[picIndex]
         val base = max(w.toFloat() / pic.width, h.toFloat() / pic.height)
-        val z = if (cut % 2 == 0) t else 1f - t
-        val zoom = base * levels[variant] * (1.0f + 0.12f * z) * extraScale
+        val tt = t * t * (3f - 2f * t)
+        val z = if (cut % 2 == 0) tt else 1f - tt
+        val lvl = if (cutEnergy[cut] == 0) min(levels[variant], 1.2f) else levels[variant]
+        val zoom = base * lvl * (1.0f + 0.12f * z) * extraScale
         val sw = pic.width * zoom
         val sh = pic.height * zoom
         val fx = if (variant == 2) (if (picIndex % 2 == 0) 0.3f else 0.7f) else 0.5f
@@ -390,7 +459,7 @@ fun makeLyricsVideo(
 
     fun styleLength(name: String): Int {
         return when (name) {
-            "heart", "train", "glitch", "circle", "spin" -> fps
+            "heart", "train", "glitch", "circle", "spin", "doors", "clock", "burn", "diamond" -> fps
             "dip" -> (fps * 0.9f).toInt()
             else -> (fps * 0.6f).toInt()
         }
@@ -525,6 +594,77 @@ fun makeLyricsVideo(
                     drawPic(canvas, s, t, (255 * (2f * p - 1f)).toInt(), 1f, 0f)
                 }
             }
+            "pushup" -> {
+                val dy = p * h
+                canvas.save()
+                canvas.translate(0f, -dy)
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                canvas.restore()
+                canvas.save()
+                canvas.translate(0f, h - dy)
+                drawPic(canvas, s, t, 255, 1f, 0f)
+                canvas.restore()
+            }
+            "doors" -> {
+                drawPic(canvas, s, t, 255, 1f, 0f)
+                val half = w / 2f
+                val open = p * half
+                canvas.save()
+                canvas.clipRect(0f, 0f, half, h.toFloat())
+                canvas.translate(-open, 0f)
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                canvas.restore()
+                canvas.save()
+                canvas.clipRect(half, 0f, w.toFloat(), h.toFloat())
+                canvas.translate(open, 0f)
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                canvas.restore()
+            }
+            "diamond" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                val r = (w + h) * 0.55f * p
+                if (r > 1f) {
+                    wipePath.reset()
+                    wipePath.moveTo(w / 2f, h / 2f - r)
+                    wipePath.lineTo(w / 2f + r, h / 2f)
+                    wipePath.lineTo(w / 2f, h / 2f + r)
+                    wipePath.lineTo(w / 2f - r, h / 2f)
+                    wipePath.close()
+                    canvas.save()
+                    canvas.clipPath(wipePath)
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                    canvas.restore()
+                    edgePaint.alpha = (220 * (1f - p)).toInt()
+                    canvas.drawPath(wipePath, edgePaint)
+                }
+            }
+            "clock" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                if (p > 0.001f) {
+                    val big = (w + h).toFloat()
+                    circlePath.reset()
+                    circlePath.moveTo(w / 2f, h / 2f)
+                    circlePath.arcTo(
+                        w / 2f - big, h / 2f - big, w / 2f + big, h / 2f + big,
+                        -90f, 360f * p, false
+                    )
+                    circlePath.close()
+                    canvas.save()
+                    canvas.clipPath(circlePath)
+                    drawPic(canvas, s, t, 255, 1f, 0f)
+                    canvas.restore()
+                }
+            }
+            "burn" -> {
+                drawPic(canvas, prev, 1f, 255, 1f, 0f)
+                drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
+                val amp = sin(p * 3.1416f)
+                tintPaint.color = Color.rgb(255, 120, 30)
+                tintPaint.alpha = (200 * amp).toInt()
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tintPaint)
+                flashPaint.alpha = (150 * amp * amp).toInt()
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
+            }
             "sparkle" -> {
                 drawPic(canvas, prev, 1f, 255, 1f, 0f)
                 drawPic(canvas, s, t, (255 * p).toInt(), 1f, 0f)
@@ -591,7 +731,8 @@ fun makeLyricsVideo(
                 val d = sec - ls
                 if (d >= 0f && d < sinceLyric) sinceLyric = d
             }
-            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps))
+            val energy = cutEnergy[s]
+            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps)) * kickPower(energy)
             val punch = 1f + 0.05f * kick
             val shakeX = sin(i * 2.1f) * 5f * kick
             val shakeY = sin(i * 1.7f + 1f) * 5f * kick
@@ -601,8 +742,8 @@ fun makeLyricsVideo(
             canvas.scale(punch, punch, w / 2f, h / 2f)
 
             // हरेक तेस्रो कट सिधा कट (हार्ड कट), बाँकीमा transition
-            val hard = s % 3 == 0
-            val name = if (s > 0 && !hard) names[(s - 1) % names.size] else "cut"
+            val hard = isHardCut(energy, s)
+            val name = if (s > 0 && !hard) pickTransition(energy, names, s) else "cut"
             val tf = if (name == "cut") 0 else max(1, min(styleLength(name), cutLen / 2))
 
             if (s > 0 && local < tf) {
