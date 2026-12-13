@@ -1,174 +1,139 @@
 package com.draco.studio
 
-import android.graphics.Bitmap
-import android.graphics.BitmapShader
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.RectF
-import android.graphics.Shader
-import kotlin.math.sin
-import kotlin.random.Random
+// गीतको अर्थ अनुसार edit को शैली। Gemini ले lyrics बुझेर एउटा छान्छ।
+val ALL_EDITS = listOf("dreamy", "sad", "hype", "nostalgic", "cinematic", "playful")
 
-val ALL_EFFECTS = listOf(
-    "rain", "dust", "grain", "vignette", "sakura", "bokeh", "lightleak", "stars"
+class EditSpec(
+    val name: String,
+    // एउटा कट कति सेकेन्ड सम्म रहन सक्छ (लामो) र कति सेकेन्डभन्दा छोटो हुँदैन
+    val maxCut: Float,
+    val minCut: Float,
+    // हरेक फोटो कति कटमा देखिन्छ (धेरै भए छिटो छिटो बदलिन्छ)
+    val cutsPerPic: Float,
+    // ढिलो zoom कति ठूलो (0.05 सानो, 0.2 ठूलो)
+    val zoom: Float,
+    // तालमा हुने झटका र कम्पनको बल (1.0 = सामान्य)
+    val kick: Float,
+    // हरेक कतिऔं कट सिधा कट हुन्छ (0 = कहिल्यै हुँदैन)
+    val hardEvery: Int,
+    // फोटो कति नजिकबाट देखाउने (चार तरिका: पूरा, अनुहार, छेउ, धेरै नजिक)
+    val levels: FloatArray,
+    // माथि र तलको कालो सिनेमा पट्टीको नाप
+    val barFrac: Float,
+    // यो शैलीले आफैं थप्ने effect
+    val effects: List<String>,
+    // यो शैलीको रङको मुड (warm, cool, none)
+    val grade: String,
+    // शान्त, मध्यम र तेज भागमा चल्ने transition
+    val calm: List<String>,
+    val mid: List<String>,
+    val hard: List<String>
 )
 
-// फोटोमाथि राख्ने प्रभाव: झरी, चम्किला कण, फिल्म grain, किनारा कालो, सकुराका पात,
-// बोके बत्ती, तातो उज्यालो, ताराहरू, र रङको मुड
-class Effects(
-    private val w: Int,
-    private val h: Int,
-    names: List<String>,
-    private val grade: String
-) {
-    private val on: List<String> =
-        names.filter { it in ALL_EFFECTS }.ifEmpty { listOf("grain", "vignette") }
-    private val rainPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dustPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val petalPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bokehPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val leakPaint = Paint()
-    private val oval = RectF()
-    private val grainPaint = Paint()
-    private val grainMatrix = Matrix()
-    private val grainShader: BitmapShader =
-        BitmapShader(makeNoise(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-    private val vignettePaint = Paint()
-    private val gradePaint = Paint()
-
-    init {
-        rainPaint.color = Color.WHITE
-        rainPaint.strokeWidth = 2.5f
-        dustPaint.color = Color.rgb(255, 240, 210)
-        starPaint.color = Color.WHITE
-        grainPaint.shader = grainShader
-        grainPaint.alpha = 28
-        vignettePaint.shader = RadialGradient(
-            w / 2f, h / 2f, h * 0.75f,
-            intArrayOf(
-                Color.argb(0, 0, 0, 0),
-                Color.argb(0, 0, 0, 0),
-                Color.argb(170, 0, 0, 0)
-            ),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
+fun editSpec(name: String): EditSpec {
+    return when (name.lowercase()) {
+        // माया, सपना, मीठो भावना: हल्का, ढिलो, सकुरा र बोकेह
+        "dreamy" -> EditSpec(
+            name = "dreamy",
+            maxCut = 2.2f,
+            minCut = 0.9f,
+            cutsPerPic = 1.3f,
+            zoom = 0.10f,
+            kick = 0.3f,
+            hardEvery = 0,
+            levels = floatArrayOf(1.0f, 1.15f, 1.1f, 1.3f),
+            barFrac = 0.06f,
+            effects = listOf("sakura", "bokeh"),
+            grade = "warm",
+            calm = listOf("fade", "glow", "dip", "circle"),
+            mid = listOf("heart", "sparkle", "circle", "glow", "diamond"),
+            hard = listOf("sparkle", "glow", "heart", "whip")
         )
-    }
-
-    private fun makeNoise(): Bitmap {
-        val size = 128
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val rnd = Random(7)
-        for (y in 0 until size) {
-            for (x in 0 until size) {
-                val v = rnd.nextInt(256)
-                bmp.setPixel(x, y, Color.argb(255, v, v, v))
-            }
-        }
-        return bmp
-    }
-
-    fun draw(canvas: Canvas, frame: Int) {
-        val full = Pair(w.toFloat(), h.toFloat())
-        if (grade == "warm") {
-            gradePaint.color = Color.argb(34, 255, 150, 60)
-            canvas.drawRect(0f, 0f, full.first, full.second, gradePaint)
-        } else if (grade == "cool") {
-            gradePaint.color = Color.argb(34, 60, 110, 255)
-            canvas.drawRect(0f, 0f, full.first, full.second, gradePaint)
-        }
-        if ("lightleak" in on) drawLeak(canvas, frame)
-        if ("stars" in on) drawStars(canvas, frame)
-        if ("bokeh" in on) drawBokeh(canvas, frame)
-        if ("rain" in on) drawRain(canvas, frame)
-        if ("dust" in on) drawDust(canvas, frame)
-        if ("sakura" in on) drawSakura(canvas, frame)
-        if ("vignette" in on) {
-            canvas.drawRect(0f, 0f, full.first, full.second, vignettePaint)
-        }
-        if ("grain" in on) {
-            grainMatrix.setTranslate(((frame * 37) % 128).toFloat(), ((frame * 91) % 128).toFloat())
-            grainShader.setLocalMatrix(grainMatrix)
-            canvas.drawRect(0f, 0f, full.first, full.second, grainPaint)
-        }
-    }
-
-    private fun drawRain(canvas: Canvas, frame: Int) {
-        for (k in 0 until 70) {
-            val speed = 26 + (k % 7) * 6
-            val len = 40 + (k % 5) * 14
-            val x0 = (k * 137) % w
-            val y = ((k * 263 + frame * speed) % (h + len)) - len
-            val x = x0 - y * 0.15f
-            rainPaint.alpha = 70 + (k % 4) * 20
-            canvas.drawLine(x, y.toFloat(), x - len * 0.15f, (y + len).toFloat(), rainPaint)
-        }
-    }
-
-    private fun drawDust(canvas: Canvas, frame: Int) {
-        for (k in 0 until 30) {
-            val x = ((k * 179) % w) + sin((frame + k * 13) * 0.05f) * 20f
-            val y = h - ((k * 97 + frame * (1 + k % 3)) % h)
-            val r = 2f + (k % 3)
-            dustPaint.alpha = (60 + 100 * (0.5f + 0.5f * sin(frame * 0.1f + k))).toInt()
-            canvas.drawCircle(x, y.toFloat(), r, dustPaint)
-        }
-    }
-
-    // सकुराका गुलाबी पात: बिस्तारै झर्छन् र घुम्छन्
-    private fun drawSakura(canvas: Canvas, frame: Int) {
-        for (k in 0 until 22) {
-            val speed = 2f + (k % 4)
-            val y = ((k * 211 + frame * speed) % (h + 60f)) - 30f
-            val x = ((k * 167) % w) + sin((frame + k * 17) * 0.04f) * 40f
-            val size = 12f + (k % 4) * 4f
-            petalPaint.color = Color.rgb(255, 190 + (k % 3) * 20, 210)
-            petalPaint.alpha = 190
-            canvas.save()
-            canvas.rotate((frame * 2f + k * 40f) % 360f, x, y)
-            oval.set(x - size, y - size * 0.55f, x + size, y + size * 0.55f)
-            canvas.drawOval(oval, petalPaint)
-            canvas.restore()
-        }
-    }
-
-    // नरम चम्किला गोला (बोके बत्ती): माथितिर बिस्तारै उड्छन्
-    private fun drawBokeh(canvas: Canvas, frame: Int) {
-        for (k in 0 until 14) {
-            val x = ((k * 233) % w) + sin((frame + k * 29) * 0.02f) * 30f
-            val y = h - ((k * 151 + frame * (1 + k % 2)) % h)
-            val r = 18f + (k % 5) * 12f
-            bokehPaint.color = Color.rgb(255, 225, 170)
-            bokehPaint.alpha = (30 + 40 * (0.5f + 0.5f * sin(frame * 0.05f + k))).toInt()
-            canvas.drawCircle(x, y.toFloat(), r, bokehPaint)
-        }
-    }
-
-    // तातो उज्यालोको छाया (light leak): बिस्तारै सर्छ
-    private fun drawLeak(canvas: Canvas, frame: Int) {
-        val pulse = 0.5f + 0.5f * sin(frame * 0.04f)
-        val x = w * (0.1f + 0.5f * pulse)
-        leakPaint.shader = LinearGradient(
-            x - w * 0.6f, 0f, x + w * 0.2f, h * 0.3f,
-            Color.argb(0, 255, 140, 60), Color.argb(70, 255, 170, 90),
-            Shader.TileMode.CLAMP
+        // दुःख, बिछोड, आँसु, पानी: धेरै ढिलो, आँखाको नजिकको क्रप, झरी
+        "sad" -> EditSpec(
+            name = "sad",
+            maxCut = 3.0f,
+            minCut = 1.2f,
+            cutsPerPic = 1.0f,
+            zoom = 0.14f,
+            kick = 0.15f,
+            hardEvery = 0,
+            levels = floatArrayOf(1.0f, 1.25f, 1.15f, 1.6f),
+            barFrac = 0.12f,
+            effects = listOf("rain", "vignette"),
+            grade = "cool",
+            calm = listOf("dip", "fade", "slide", "doors"),
+            mid = listOf("dip", "fade", "slide", "doors", "clock"),
+            hard = listOf("dip", "fade", "flash", "slide")
         )
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), leakPaint)
-    }
-
-    // झिलमिल गर्ने ताराहरू: माथिल्लो आधा भागमा
-    private fun drawStars(canvas: Canvas, frame: Int) {
-        for (k in 0 until 26) {
-            val x = ((k * 197) % w).toFloat()
-            val y = ((k * 331) % (h / 2)).toFloat()
-            val tw = 0.5f + 0.5f * sin(frame * 0.12f + k * 1.7f)
-            starPaint.alpha = (40 + 200 * tw).toInt()
-            canvas.drawCircle(x, y, 1.5f + 2f * tw, starPaint)
-        }
+        // पार्टी, नाच, जोश: छिटो कट, ठूलो झटका, सिधा कट
+        "hype" -> EditSpec(
+            name = "hype",
+            maxCut = 0.9f,
+            minCut = 0.4f,
+            cutsPerPic = 3.0f,
+            zoom = 0.06f,
+            kick = 1.4f,
+            hardEvery = 2,
+            levels = floatArrayOf(1.0f, 1.4f, 1.25f, 1.7f),
+            barFrac = 0.03f,
+            effects = listOf("grain", "lightleak"),
+            grade = "none",
+            calm = listOf("zoom", "whip", "wipe"),
+            mid = listOf("whip", "glitch", "spin", "flash", "zoom"),
+            hard = listOf("whip", "glitch", "flash", "spin", "burn", "train")
+        )
+        // याद, पुराना दिन, गाउँ, घर: film जस्तो दाना, धुलो, तातो रङ
+        "nostalgic" -> EditSpec(
+            name = "nostalgic",
+            maxCut = 2.0f,
+            minCut = 0.9f,
+            cutsPerPic = 1.3f,
+            zoom = 0.08f,
+            kick = 0.3f,
+            hardEvery = 4,
+            levels = floatArrayOf(1.0f, 1.2f, 1.1f, 1.35f),
+            barFrac = 0.10f,
+            effects = listOf("grain", "dust", "vignette", "lightleak"),
+            grade = "warm",
+            calm = listOf("fade", "dip", "slide", "glow"),
+            mid = listOf("slide", "fade", "wipe", "blinds", "pushup"),
+            hard = listOf("wipe", "slide", "pushup", "blinds")
+        )
+        // भव्य, कथा, यात्रा, गम्भीर: सिनेमा जस्तो, मध्यम गति
+        "cinematic" -> EditSpec(
+            name = "cinematic",
+            maxCut = 1.8f,
+            minCut = 0.7f,
+            cutsPerPic = 2.0f,
+            zoom = 0.12f,
+            kick = 1.0f,
+            hardEvery = 4,
+            levels = floatArrayOf(1.0f, 1.3f, 1.2f, 1.5f),
+            barFrac = 0.12f,
+            effects = listOf("vignette", "grain"),
+            grade = "none",
+            calm = listOf("fade", "dip", "slide", "glow", "circle", "doors"),
+            mid = listOf("zoom", "heart", "wipe", "sparkle", "blinds", "diamond", "pushup", "clock"),
+            hard = listOf("whip", "flash", "glitch", "spin", "train", "burn")
+        )
+        // हँसिलो, रमाइलो, साथीहरू, हल्का माया: चञ्चल, रङ्गीन
+        "playful" -> EditSpec(
+            name = "playful",
+            maxCut = 1.2f,
+            minCut = 0.5f,
+            cutsPerPic = 2.0f,
+            zoom = 0.08f,
+            kick = 0.8f,
+            hardEvery = 3,
+            levels = floatArrayOf(1.0f, 1.3f, 1.2f, 1.5f),
+            barFrac = 0.04f,
+            effects = listOf("bokeh", "dust"),
+            grade = "warm",
+            calm = listOf("slide", "circle", "heart", "zoom"),
+            mid = listOf("heart", "pushup", "circle", "wipe", "blinds", "spin", "diamond"),
+            hard = listOf("spin", "whip", "flash", "pushup", "blinds")
+        )
+        else -> editSpec("cinematic")
     }
 }
