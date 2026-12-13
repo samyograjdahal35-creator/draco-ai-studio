@@ -53,7 +53,7 @@ fun planFromSong(key: String, file: File): String {
     val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
     val n = sceneCountFor(file)
     val prompt = "Listen to this song carefully. Reply in plain text with these parts, " +
-        "numbered 1 to 11:\n" +
+        "numbered 1 to 12:\n" +
         "1) Language of the song.\n" +
         "2) Mood in three words.\n" +
         "3) The lyrics written in ROMAN letters (English alphabet, as people would type " +
@@ -100,7 +100,17 @@ fun planFromSong(key: String, file: File): String {
         "Write one line per section, exactly like this: 'Section 1: 0:00-0:20 calm'. " +
         "After the time range write ONE word: calm (soft, slow, sad or quiet part), " +
         "medium (steady part) or intense (loud, fast, emotional high point or chorus). " +
-        "The sections must cover the whole song from 0:00 to the end."
+        "The sections must cover the whole song from 0:00 to the end.\n" +
+        "12) Understand what the lyrics MEAN, then choose the one editing style that fits " +
+        "the whole song. Write exactly one line: 'Edit: word' where word is ONE of: " +
+        "dreamy, sad, hype, nostalgic, cinematic, playful. " +
+        "dreamy is for love, romance and sweet longing; " +
+        "sad is for heartbreak, loss, tears, separation and pain; " +
+        "hype is for party, dance, confidence and fast energetic beats; " +
+        "nostalgic is for memories, old days, home, village and old-style songs; " +
+        "cinematic is for epic stories, journeys, devotion and serious powerful songs; " +
+        "playful is for cheerful, fun, friendship and light flirting songs. " +
+        "Choose by the meaning of the words and the feeling, not only by the speed."
     return askGemini(key, listOf(Msg(true, prompt)), Attach("audio/mp4", b64, "🎵 Song"))
 }
 
@@ -129,6 +139,15 @@ fun findLook(text: String): String {
         if (value.contains(name)) return name
     }
     return "elegant"
+}
+
+// Gemini ले गीतको अर्थ बुझेर छानेको edit style (भेटिएन भने cinematic)
+fun findEdit(text: String): String {
+    val value = findLine(text, "edit").lowercase()
+    for (name in ALL_EDITS) {
+        if (value.contains(name)) return name
+    }
+    return "cinematic"
 }
 
 fun findStyles(text: String): List<String> {
@@ -213,7 +232,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                         status = "Song ready ($mb MB). Draco is listening... (wait 1-2 minutes)"
                     }
                     text = planFromSong(key, file)
-                    msg = "Done ✅ Scenes: " + findScenes(text).size +
+                    msg = "Done ✅ Edit style: " + findEdit(text) +
+                        " · Scenes: " + findScenes(text).size +
                         " · Font: " + findLook(text) +
                         " · Narrator: " + findNarrator(text) +
                         " · Transitions: " + findStyles(text).size +
@@ -308,19 +328,21 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         val effectNames = findEffects(result)
         val grade = findGrade(result)
         val sections = parseSections(result)
+        val edit = findEdit(result)
         busy = true
         Thread {
             var msg = ""
             try {
                 val f = makeLyricsVideo(
-                    context, list, song, lyrics, styles, look, effectNames, grade, sections
+                    context, list, song, lyrics, styles, look, effectNames, grade, sections, edit
                 ) { s ->
                     handler.post { status = s }
                 }
                 val ok = saveVideo(context, f)
                 f.delete()
                 msg = if (ok) {
-                    "Video ready ✅ (saved in Movies/Draco) · photos: " + list.size +
+                    "Video ready ✅ (saved in Movies/Draco) · edit style: " + edit +
+                        " · photos: " + list.size +
                         " · lyrics: " + lyrics.size +
                         " · font: " + look + " · effects: " + effectNames.joinToString(",") +
                         " · sections: " + sections.size +
