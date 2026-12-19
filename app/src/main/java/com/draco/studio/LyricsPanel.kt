@@ -211,6 +211,8 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
     var songFile by remember { mutableStateOf<File?>(null) }
     val pictures = remember { mutableStateListOf<Bitmap>() }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    // भिडियोको आकार: false = उभो 9:16, true = चौडा 16:9
+    var wide by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && !busy) {
@@ -329,12 +331,13 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
         val grade = findGrade(result)
         val sections = parseSections(result)
         val edit = findEdit(result)
+        val isWide = wide
         busy = true
         Thread {
             var msg = ""
             try {
                 val f = makeLyricsVideo(
-                    context, list, song, lyrics, styles, look, effectNames, grade, sections, edit
+                    context, list, song, lyrics, styles, look, effectNames, grade, sections, edit, isWide
                 ) { s ->
                     handler.post { status = s }
                 }
@@ -342,6 +345,7 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
                 f.delete()
                 msg = if (ok) {
                     "Video ready ✅ (saved in Movies/Draco) · edit style: " + edit +
+                        " · shape: " + (if (isWide) "16:9" else "9:16") + " · Full HD" +
                         " · photos: " + list.size +
                         " · lyrics: " + lyrics.size +
                         " · font: " + look + " · effects: " + effectNames.joinToString(",") +
@@ -382,6 +386,27 @@ fun LyricsPanel(prefs: SharedPreferences, onClose: () -> Unit) {
             TextButton(onClick = { onClose() }) {
                 Text("Close", color = Color(0xFFB48CFF))
             }
+        }
+        Text(
+            "Video shape:",
+            color = Color.White,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+        Row(modifier = Modifier.padding(top = 4.dp)) {
+            Button(
+                onClick = { if (!busy) wide = false },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (!wide) Color(0xFFFF4D2E) else Color(0xFF3B1F6B)
+                )
+            ) { Text("9:16 Tall", color = Color.White) }
+            Button(
+                onClick = { if (!busy) wide = true },
+                modifier = Modifier.padding(start = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (wide) Color(0xFFFF4D2E) else Color(0xFF3B1F6B)
+                )
+            ) { Text("16:9 Wide", color = Color.White) }
         }
         if (result.isNotEmpty()) {
             Row(modifier = Modifier.padding(top = 8.dp)) {
