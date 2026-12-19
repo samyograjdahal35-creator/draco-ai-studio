@@ -218,6 +218,7 @@ fun makeLyricsVideo(
     grade: String = "none",
     sections: List<Section> = emptyList(),
     edit: String = "cinematic",
+    landscape: Boolean = false,
     progress: (String) -> Unit
 ): File {
     if (pics.isEmpty()) throw Exception("No photos to use.")
@@ -225,9 +226,13 @@ fun makeLyricsVideo(
     val names = if (chosen.isEmpty()) ALL_STYLES else chosen
     val lk = lookSpec(look)
     val spec = editSpec(edit)
-    val w = 720
-    val h = 1280
+    // Full HD: उभो 1080x1920 वा चौडा 1920x1080
+    val w = if (landscape) 1920 else 1080
+    val h = if (landscape) 1080 else 1920
     val fps = 24
+    // नाप अनुसार हरेक कुरा ठूलो/सानो हुन्छ (720 = पुरानो आधार)
+    val sc = min(w, h) / 720f
+    val u = min(w, h).toFloat()
     // edit style को आफ्नै effect पहिले, अनि Gemini ले छानेका (जम्मा ४ वटासम्म)
     val effectList = (spec.effects + effectNames).filter { it in ALL_EFFECTS }.distinct().take(4)
     val gradeUse = if (grade == "none") spec.grade else grade
@@ -264,7 +269,7 @@ fun makeLyricsVideo(
         MediaFormat.KEY_COLOR_FORMAT,
         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
     )
-    format.setInteger(MediaFormat.KEY_BIT_RATE, 4000000)
+    format.setInteger(MediaFormat.KEY_BIT_RATE, 8000000)
     format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
 
@@ -332,15 +337,15 @@ fun makeLyricsVideo(
     val trainPaint = Paint()
     val heartStroke = Paint(Paint.ANTI_ALIAS_FLAG)
     heartStroke.style = Paint.Style.STROKE
-    heartStroke.strokeWidth = 10f
+    heartStroke.strokeWidth = 10f * sc
     heartStroke.color = Color.rgb(255, 92, 138)
     val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     ringPaint.style = Paint.Style.STROKE
-    ringPaint.strokeWidth = 8f
+    ringPaint.strokeWidth = 8f * sc
     ringPaint.color = Color.WHITE
     val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     edgePaint.style = Paint.Style.STROKE
-    edgePaint.strokeWidth = 6f
+    edgePaint.strokeWidth = 6f * sc
     edgePaint.color = Color.WHITE
     val circlePath = Path()
     val wipePath = Path()
@@ -366,7 +371,7 @@ fun makeLyricsVideo(
     val heartMatrix = Matrix()
 
     // DRACO (फोटोभित्र, तल्लो कालो पट्टीको ठीक माथि)
-    val markSize = w * 0.06f
+    val markSize = u * 0.06f
     val label = "DRACO"
     val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     markPaint.textSize = markSize
@@ -380,11 +385,11 @@ fun makeLyricsVideo(
 
     // अन्तिम DRACO कार्ड
     val outroPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    outroPaint.textSize = w * 0.13f
+    outroPaint.textSize = u * 0.13f
     outroPaint.color = Color.rgb(255, 80, 80)
     outroPaint.isFakeBoldText = true
     outroPaint.letterSpacing = 0.35f
-    outroPaint.setShadowLayer(w * 0.05f, 0f, 0f, Color.rgb(255, 30, 30))
+    outroPaint.setShadowLayer(u * 0.05f, 0f, 0f, Color.rgb(255, 30, 30))
 
     // Lyrics: गीतको look अनुसार
     val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -434,7 +439,7 @@ fun makeLyricsVideo(
         if (cx < -maxX) cx = -maxX
         if (cy > maxY) cy = maxY
         if (cy < -maxY) cy = -maxY
-        val dx = sin(t * 6.2832f) * 10f + offsetX
+        val dx = sin(t * 6.2832f) * 10f * sc + offsetX
         picPaint.alpha = alpha
         canvas.save()
         canvas.translate(w / 2f + dx + cx, h / 2f + cy)
@@ -463,7 +468,7 @@ fun makeLyricsVideo(
         var k = 1
         while (k < 3) {
             val gx = left + k * w * 0.87f
-            canvas.drawRect(gx, 0f, gx + 16f, h.toFloat(), trainPaint)
+            canvas.drawRect(gx, 0f, gx + 16f * sc, h.toFloat(), trainPaint)
             k++
         }
     }
@@ -511,7 +516,7 @@ fun makeLyricsVideo(
             }
             "heart" -> {
                 drawPic(canvas, prev, 1f, 255, 1f, 0f)
-                val size = 2600f * p
+                val size = 2600f * sc * p
                 if (size > 1f) {
                     heartMatrix.reset()
                     heartMatrix.setScale(size, size)
@@ -550,7 +555,7 @@ fun makeLyricsVideo(
             }
             "circle" -> {
                 drawPic(canvas, prev, 1f, 255, 1f, 0f)
-                val r = 780f * p
+                val r = 780f * sc * p
                 if (r > 1f) {
                     circlePath.reset()
                     circlePath.addCircle(w / 2f, h / 2f, r, Path.Direction.CW)
@@ -686,13 +691,13 @@ fun makeLyricsVideo(
                     val x = ((k * 7919) % w).toFloat()
                     val y0 = ((k * 5393) % h).toFloat() - p * h * 0.4f
                     val y = if (y0 < 0f) y0 + h else y0
-                    val r = (3f + (k % 4) * 2f) * amp + 1f
+                    val r = ((3f + (k % 4) * 2f) * amp + 1f) * sc
                     canvas.drawCircle(x, y, r, tintPaint)
                 }
             }
             else -> {
                 // glitch
-                val amp = 70f * sin(p * 3.1416f)
+                val amp = 70f * sc * sin(p * 3.1416f)
                 val strips = 8
                 val useNew = p >= 0.5f
                 for (k in 0 until strips) {
@@ -746,8 +751,8 @@ fun makeLyricsVideo(
             val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps)) *
                 kickPower(energy) * spec.kick
             val punch = 1f + 0.05f * kick
-            val shakeX = sin(i * 2.1f) * 5f * kick
-            val shakeY = sin(i * 1.7f + 1f) * 5f * kick
+            val shakeX = sin(i * 2.1f) * 5f * sc * kick
+            val shakeY = sin(i * 1.7f + 1f) * 5f * sc * kick
 
             canvas.save()
             canvas.translate(shakeX, shakeY)
@@ -787,7 +792,7 @@ fun makeLyricsVideo(
                     val fadeOut = min(1f, (end - sec) / 0.25f)
                     val a = max(0f, min(fadeIn, fadeOut))
                     val full = if (lk.upper) line.text.uppercase() else line.text
-                    var size = w * lk.sizeFactor
+                    var size = u * lk.sizeFactor
                     lyricPaint.textSize = size
                     while (lyricPaint.measureText(full) > maxLyricWidth && size > 20f) {
                         size -= 2f
@@ -801,7 +806,7 @@ fun makeLyricsVideo(
                     }
                     val tw = lyricPaint.measureText(full)
                     val x = if (lk.center) (w - tw) / 2f else lyricX
-                    val rise = if (lk.anim == "rise") (1f - fadeIn) * 36f else 0f
+                    val rise = if (lk.anim == "rise") (1f - fadeIn) * 36f * sc else 0f
                     val pop = if (lk.anim == "pop") 1f + 0.3f * (1f - fadeIn) else 1f
                     canvas.save()
                     canvas.scale(pop, pop, x + tw / 2f, lyricY)
