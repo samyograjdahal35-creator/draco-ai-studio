@@ -207,6 +207,63 @@ fun buildCutStarts(
     return out
 }
 
+// सबैभन्दा नजिकको beat को समय
+private fun nearestBeat(beats: List<Float>, x: Float): Float {
+    var best = beats[0]
+    var bd = abs(best - x)
+    for (b in beats) {
+        val d = abs(b - x)
+        if (d < bd) {
+            bd = d
+            best = b
+        }
+    }
+    return best
+}
+
+// कट सधैं beat मा पर्छ। आवाज ठूलो भए छिटो-छिटो, शान्त भए ढिलो। पङ्क्ति सुरु हुने ठाउँ नजिकै भए त्यहीँ
+fun buildBeatCuts(
+    durSec: Float,
+    lyricStarts: List<Float>,
+    picCount: Int,
+    spec: EditSpec,
+    beat: BeatInfo
+): List<Float> {
+    val beats = beat.beats.filter { it >= 0f && it < durSec - 0.4f }
+    if (beats.size < 8) return buildCutStarts(durSec, lyricStarts, picCount, spec)
+    val period = 60f / max(40f, beat.bpm)
+    val need = max(picCount, (picCount * spec.cutsPerPic).toInt())
+    var scale = 1.0f
+    var out = ArrayList<Float>()
+    while (true) {
+        out = ArrayList()
+        out.add(0f)
+        var t = 0f
+        while (true) {
+            val loud = beat.loudAt(t)
+            val target = (spec.maxCut - (spec.maxCut - spec.minCut) * loud) * scale
+            val want = t + max(spec.minCut, target)
+            if (want >= durSec - 0.5f) break
+            var cut = nearestBeat(beats, want)
+            for (ls in lyricStarts) {
+                if (ls > t + spec.minCut && ls <= cut + period * 0.5f) {
+                    val nb = nearestBeat(beats, ls)
+                    if (abs(nb - ls) < 0.25f && nb > t + spec.minCut * 0.8f) {
+                        cut = nb
+                        break
+                    }
+                }
+            }
+            if (cut <= t + 0.2f) cut = want
+            out.add(cut)
+            t = cut
+        }
+        if (out.size >= need || scale <= 0.5f) break
+        scale -= 0.1f
+    }
+    return out
+}
+
 fun makeLyricsVideo(
     context: Context,
     pics: List<Bitmap>,
@@ -241,9 +298,46 @@ fun makeLyricsVideo(
     val total = max(fps, (durUs * fps / 1000000L).toInt())
     val durSec = total.toFloat() / fps
     val lyricStarts = lyrics.map { it.startSec }
-    val starts = buildCutStarts(durSec, lyricStarts, pics.size, spec)
+    // गीतको असली ताल सुन्ने (नपाए पुरानै तरिका चल्छ)
+    progress("Listening to the beat...")
+    val beat: BeatInfo? = try {
+        analyzeBeats(song)
+    } catch (e: Throwable) {
+        null
+    }
+    val beatNote = if (beat != null) " · " + beat.bpm.toInt() + " BPM" else " · no beat found"
+    val starts = if (beat != null) {
+        buildBeatCuts(durSec, lyricStarts, pics.size, spec, beat)
+    } else {
+        buildCutStarts(durSec, lyricStarts, pics.size, spec)
+    }
     val cuts = starts.size
-    val cutEnergy = IntArray(cuts) { energyAt(sections, starts[it]) }
+    // जोश: गीतको असली आवाजलाई बढी वजन, Gemini को अन्दाजलाई कम
+    val cutEnergy = IntArray(cuts) {
+        val g = energyAt(sections, starts[it])
+        if (beat == null) {
+            g
+        } else {
+            val l = beat.loudAt(starts[it])
+            val e = if (l < 0.4f) 0 else if (l < 0.72f) 1 else 2
+            (e * 2 + g + 1) / 3
+        }
+    }
+    // कुन कट ठूलो प्रहार (drum / bass hit) मा परेको छ
+    val cutIsHit = BooleanArray(cuts) { c ->
+        var near = false
+        if (beat != null) {
+            for (ht in beat.hits) {
+                if (abs(ht - starts[c]) < 0.12f) {
+                    near = true
+                    break
+                }
+            }
+        }
+        near
+    }
+    val beatTimes: List<Float> = beat?.beats ?: emptyList()
+    val hitTimes: List<Float> = beat?.hits ?: emptyList()
     val cutStartFrame = IntArray(cuts) { (starts[it] * fps).toInt() }
     // हरेक कटमा कुन फोटो र फोटोको कुन क्रप
     val picOf = IntArray(cuts)
@@ -729,6 +823,8 @@ fun makeLyricsVideo(
 
     try {
         var s = 0
+        var bi = 0
+        var hi = 0
         for (i in 0 until total) {
             while (s + 1 < cuts && cutStartFrame[s + 1] <= i) s++
             val cutStart = cutStartFrame[s]
@@ -747,9 +843,20 @@ fun makeLyricsVideo(
                 val d = sec - ls
                 if (d >= 0f && d < sinceLyric) sinceLyric = d
             }
+            // असली ताल: अन्तिम beat र अन्तिम ठूलो प्रहारपछि कति समय भयो
+            while (bi + 1 < beatTimes.size && beatTimes[bi + 1] <= sec) bi++
+            while (hi + 1 < hitTimes.size && hitTimes[hi + 1] <= sec) hi++
+            val sinceBeat =
+                if (beatTimes.isNotEmpty() && beatTimes[bi] <= sec) sec - beatTimes[bi] else 99f
+            val sinceHit =
+                if (hitTimes.isNotEmpty() && hitTimes[hi] <= sec) sec - hitTimes[hi] else 99f
             val energy = cutEnergy[s]
-            val kick = max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps)) *
-                kickPower(energy) * spec.kick
+            val punchBase = if (beat != null) {
+                max(0.55f * kickOf(sinceBeat), kickOf(sinceHit))
+            } else {
+                max(kickOf(sinceLyric), 0.6f * kickOf(local.toFloat() / fps))
+            }
+            val kick = punchBase * kickPower(energy) * spec.kick
             val punch = 1f + 0.05f * kick
             val shakeX = sin(i * 2.1f) * 5f * sc * kick
             val shakeY = sin(i * 1.7f + 1f) * 5f * sc * kick
@@ -760,8 +867,12 @@ fun makeLyricsVideo(
 
             // सिधा कट कति हुन्छ भन्ने edit style ले तय गर्छ, बाँकीमा transition
             val hard = isHardCut(spec, energy, s)
-            val name = if (s > 0 && !hard) pickTransition(spec, energy, names, s) else "cut"
-            val tf = if (name == "cut") 0 else max(1, min(styleLength(name), cutLen / 2))
+            // ठूलो प्रहारमा परेको कटमा तेज transition
+            val pickEnergy = if (cutIsHit[s] && energy >= 1) 2 else energy
+            val name = if (s > 0 && !hard) pickTransition(spec, pickEnergy, names, s) else "cut"
+            var tf = if (name == "cut") 0 else max(1, min(styleLength(name), cutLen / 2))
+            // तेज भागमा transition छिटो (०.३ सेकेन्डभित्र)
+            if (tf > 0 && energy == 2) tf = max(1, min(tf, (fps * 0.3f).toInt()))
 
             if (s > 0 && local < tf) {
                 val raw = local.toFloat() / tf
@@ -771,6 +882,15 @@ fun makeLyricsVideo(
                 drawPic(canvas, s, t, 255, 1f, 0f)
             }
             canvas.restore()
+
+            // ठूलो प्रहारमा सेतो झल्को (तेज भागमा मात्र)
+            if (beat != null && energy == 2 && spec.kick >= 0.8f) {
+                val fl = kickOf(sinceHit)
+                if (fl > 0f) {
+                    flashPaint.alpha = (90 * fl).toInt()
+                    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flashPaint)
+                }
+            }
 
             if (i < fps) {
                 tintPaint.color = Color.BLACK
@@ -845,7 +965,7 @@ fun makeLyricsVideo(
             surface.unlockCanvasAndPost(canvas)
             drain(false)
             if (i % fps == 0) {
-                progress("Making video... " + (i * 100 / total) + "%")
+                progress("Making video... " + (i * 100 / total) + "%" + beatNote)
             }
         }
         drain(true)
